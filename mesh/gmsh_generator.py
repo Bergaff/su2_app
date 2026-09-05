@@ -270,15 +270,23 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
         tri_idx_array = np.asarray(tri_idx_array)
         tri_pts = surf_pts[tri_idx_array]
         centroids = tri_pts.mean(axis=1)
+        # Вырожденные грани (нулевая площадь) не должны отравлять всю
+        # пачку: раньше одна такая грань делала _ok.all() ложным и
+        # tri_normals оставался None — нормальный дискриминатор среза
+        # отключался для ВСЕХ граней (замер: XZ-сетка, 16 пинчей среза
+        # 0.00 м2 в плоскости реза в ~20 м от тела). Деление на ноль
+        # обходим построчно: у вырожденной грани нормаль нулевая, и
+        # проверки «по нормали» её естественно исключают.
+        _degen = None
         tri_normals = None
         try:
             _e1 = tri_pts[:, 1, :] - tri_pts[:, 0, :]
             _e2 = tri_pts[:, 2, :] - tri_pts[:, 0, :]
             _cr = np.cross(_e1, _e2)
             _ln = np.linalg.norm(_cr, axis=1)
-            _ok = _ln > 1e-12
-            if _ok.all():
-                tri_normals = _cr / _ln[:, None]
+            _degen = ~(_ln > 1e-12)
+            _safe = np.where((_ln > 1e-12)[:, None], _cr, 0.0)
+            tri_normals = _safe / np.maximum(_ln, 1e-300)[:, None]
         except Exception:
             tri_normals = None
         # Граница области определяется по bbox сетки. Но после резки по
@@ -449,6 +457,29 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
                 sym_mask[plane] = sym_mask[plane] & _onplane
         # =================================================================
         mapped = point_map[tri_idx_array]
+        # Пинчи (нулевая площадь) классифицировать нельзя: нормаль не
+        # определена, обход вершин не несёт смысла, is_out по ним врёт.
+        # Грань 0.00 м2 не вносит вклад в силы; лежащие в плоскости реза
+        # переносим в симметрийный маркер (граница остаётся покрыта),
+        # прочие отбрасываем. Счётчик — в лог вызывающего кода.
+        _degen_sink = {}
+        if _degen is not None and _degen.any():
+            for plane in list(sym_mask.keys()):
+                _pname = str(plane).split(":", 1)[0].strip().lower()
+                _ax = {"xy": 2, "xz": 1, "yz": 0}.get(_pname)
+                if _ax is None:
+                    continue
+                _off = 0.0
+                if ":" in str(plane):
+                    try:
+                        _off = float(str(plane).split(":", 1)[1])
+                    except Exception:
+                        _off = 0.0
+                _pin = _degen & (np.abs(tri_pts[:, :, _ax] - _off)
+                                 <= 1e-6 * float(max(1.0, bbox_size))
+                                 ).all(axis=1)
+                for _k in np.where(_pin)[0]:
+                    _degen_sink[int(_k)] = plane
         for k in range(len(mapped)):
             _ow = _out_winding.get(tuple(sorted((int(mapped[k, 0]),
                                                  int(mapped[k, 1]),
@@ -457,6 +488,14 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
                 line = f"5 {int(_ow[0])} {int(_ow[1])} {int(_ow[2])}"
             else:
                 line = f"5 {int(mapped[k, 0])} {int(mapped[k, 1])} {int(mapped[k, 2])}"
+            if _degen is not None and _degen[k]:
+                _sink = _degen_sink.get(k)
+                if _sink is not None:
+                    symmetry_tris[_sink].append(line)
+                    _deg_stats[1] += 1
+                else:
+                    _deg_stats[0] += 1
+                continue
             # Проверяем симметрию: первый попавший маркер из sym_mask
             sym_marked = False
             for plane, mask in sym_mask.items():
@@ -471,6 +510,7 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
             else:
                 airfoil_tris.append(line)
 
+    _deg_stats = [0, 0]          # [отброшено, перенесено в симметрию]
     if n_surf_cells > 0 and len(faces_raw) > 0:
         first_n = int(faces_raw[0])
         if first_n == 3 and len(faces_raw) == n_surf_cells * 4:
@@ -488,6 +528,14 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
                 parsed.append(tri)
             if parsed:
                 classify_and_append(np.asarray(parsed, dtype=np.int64))
+
+    if _deg_stats[0] or _deg_stats[1]:
+        _log_cb = kwargs.get("log_cb", None)
+        if _log_cb:
+            _log_cb("Маркеры: вырожденных граней (пинчи среза симметрии, "
+                    "площадь 0): %d, из них перенесено в плоскость "
+                    "симметрии: %d. На коэффициенты не влияют."
+                    % (_deg_stats[0] + _deg_stats[1], _deg_stats[1]))
 
     # Дубликаты граней в одном маркере (два раза одна и та же тройка
     # узлов) — нарушение формата для SU2 и удвоенные силы. Снимаем.
@@ -990,14 +1038,13 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                             _gap = float(min(_d1.min(), _d2.min()))
                         if _gap < _touch_tol:
                             say("Внимание: компоненты %d и %d "
-                                "соприкасаются или почти касаются "
-                                "(зазор ~%.3g м при шаге поверхности "
-                                "~%.3g м). gmsh на таких сборках падает "
-                                "(double free) вместе с приложением, а "
-                                "тонкая щель между деталями не "
-                                "прорешивается. Объедините детали в "
-                                "одно тело в CAD или разнесите их явно "
-                                "(на несколько шагов поверхности)."
+                                "соприкасаются (зазор ~%.3g м при шаге "
+                                "~%.3g м). Навеска вплотную (руль к "
+                                "стабилизатору) — норма: генератор "
+                                "раздвинет их на типовой зазор "
+                                "автоматически. Если сборка сетки всё "
+                                "же упадёт — разнесите детали в CAD "
+                                "явно."
                                 % (_i + 1, _j + 1, _gap, h_near))
             except Exception:
                 # Диагностика не должна ломать мешинг.
