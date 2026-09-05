@@ -180,7 +180,8 @@ def balance_assessment(items: Sequence[dict], polar: Dict[str, np.ndarray],
                        mac: float, x_ref_over_c: float = 0.25,
                        x_le_mac: Optional[float] = None,
                        cm_de: Optional[float] = None,
-                       target_aoa: Optional[float] = None
+                       target_aoa: Optional[float] = None,
+                       sm_limits: Sequence[float] = (0.05, 0.30)
                        ) -> Dict[str, object]:
     """Полная центровка + устойчивость + балансировка.
 
@@ -231,12 +232,27 @@ def balance_assessment(items: Sequence[dict], polar: Dict[str, np.ndarray],
     x_cg_c = (float(cg[0]) - float(x_le_mac)) / float(mac)
     sm = static_margin(x_np, x_cg_c)
     out.update({"x_cg_over_c": float(x_cg_c), "sm": float(sm)})
+    # Допуск центровки: (минимальный запас — задняя граница ЦМ,
+    # максимальный — передняя; слишком стабильно = рулю не хватает
+    # мощности поднять нос). По умолчанию 5%..30% САХ.
+    try:
+        _sm_min = float(sm_limits[0])
+        _sm_max = float(sm_limits[1])
+    except (TypeError, ValueError, IndexError):
+        _sm_min, _sm_max = 0.05, 0.30
+    out["sm_limits"] = (_sm_min, _sm_max)
     if sm < 0.0:
         verdict = "НЕУСТОЙЧИВ: ЦМ позади нейтральной точки"
-    elif sm < 0.05:
-        verdict = "Практически нейтрален: запас < 5% САХ — мал"
+    elif sm < _sm_min:
+        verdict = ("Задняя центровка: запас %.1f%% < %.1f%% САХ — "
+                   "на грани устойчивости" % (sm * 100, _sm_min * 100))
+    elif sm > _sm_max:
+        verdict = ("Передняя центровка: запас %.1f%% > %.1f%% САХ — "
+                   "слишком стабильно, рулю может не хватить мощности"
+                   % (sm * 100, _sm_max * 100))
     else:
-        verdict = "Устойчив (статически)"
+        verdict = ("Устойчив, центровка в допуске %.0f%%..%.0f%% САХ"
+                   % (_sm_min * 100, _sm_max * 100))
     out["verdict"] = verdict
 
     tr = trim_aoa(aoa, cl, cm, sm, x_ref_over_c, x_cg_c)
@@ -304,8 +320,10 @@ def format_report(res: Dict[str, object]) -> str:
                      f"  (dCm/dCL = {_fmt(res.get('cm_cl'), '', 4)},"
                      f" R² = {_fmt(res.get('r2'), '', 3)})")
     if res.get("sm") is not None:
+        _lim = res.get("sm_limits") or (0.05, 0.30)
         lines.append(f"Запас устойчивости SM : {_fmt(res.get('sm'), '', 3)}"
-                     "  (>0 — устойчив)")
+                     f"  (допуск {_fmt(_lim[0] * 100, '%', 0)}.."
+                     f"{_fmt(_lim[1] * 100, '%', 0)} САХ)")
     lines.append(f"Вердикт               : {res.get('verdict', '—')}")
     if res.get("aoa_trim") is not None:
         lines.append(f"Балансировка: CL = "

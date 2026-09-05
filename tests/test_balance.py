@@ -80,6 +80,23 @@ res1 = balance_assessment(items, {"aoa": [3.0], "cl": [0.36], "cm": [-0.005]},
                           mac=1.0, x_le_mac=0.0)
 check("1 режим поляры → честный отказ по НТ, массы считаны",
       res1["x_np_over_c"] is None and res1["m_total"] > 0)
+
+
+def _verdict_at(x_cg):
+    r = balance_assessment(
+        [{"name": "a", "mass": 10.0, "position": (x_cg, 0, 0)}],
+        {"aoa": aoa, "cl": cl, "cm": cm}, mac=1.0, x_le_mac=0.0)
+    return r["verdict"]
+
+
+check("центровка в допуске 5..30% (SM=0.15)",
+      "в допуске" in _verdict_at(0.17))
+check("задняя центровка (SM=0.04) — предупреждение",
+      "Задняя центровка" in _verdict_at(0.28))
+check("передняя центровка (SM=0.35) — предупреждение",
+      "Передняя центровка" in _verdict_at(-0.03))
+check("ЦМ за НТ — НЕУСТОЙЧИВ",
+      "НЕУСТОЙЧИВ" in _verdict_at(0.50))
 rep = format_report(res)
 check("отчёт содержит SM и вердикт",
       "SM" in rep and "Вердикт" in rep and "CL" in rep)
@@ -230,5 +247,7 @@ win.ae_w = {"v_dive": type("F", (), {"value": lambda s: 0.0})()}
 win.plot_vn_diagram()
 check("V-n отчёт отрисован", "V-n диаграмма построена" in
       st_w["out"].toPlainText())
+check("V-n указывает расчётный случай для прочности",
+      "Расчётный случай для прочности" in st_w["out"].toPlainText())
 check("лог не пуст после прогонов", len(win.log_text.lines) >= 3)
 

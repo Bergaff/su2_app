@@ -803,9 +803,11 @@ class MainWindow(QMainWindow):
         study.setExpanded(True)
         results_node = QTreeWidgetItem(root_item, ["Results"])
         self.item_results = results_node
-        self.item_trim = QTreeWidgetItem(results_node, ["Trim & Balancing (Балансировка)"])
+        # Старая страница-заглушка «Trim & Balancing» объединена с полной
+        # механикой: один раздел «Массы, центровка и балансировка».
         self.item_balance = QTreeWidgetItem(
-            results_node, ["Mass & Balance (Массы и центровка)"])
+            results_node,
+            ["Trim & Balance (Массы, центровка, балансировка)"])
         self.item_flow_viz = QTreeWidgetItem(results_node, ["Flow Visualization (Поле обтекания)"])
         self.item_history = QTreeWidgetItem(results_node, ["Generation History"])
         # ТЗ: «Спецфункции» и «Формат конфигурации»
@@ -1754,24 +1756,6 @@ class MainWindow(QMainWindow):
         lay10.addWidget(doe_group)
         self.settings_stack.addWidget(self.page_opt)
 
-        # Page 11: Trim & Balancing
-        self.page_trim = QWidget()
-        lay11 = QVBoxLayout(self.page_trim)
-        lay11.setContentsMargins(10, 10, 10, 10)
-        self.trim_arm = QDoubleSpinBox(); self.trim_arm.setRange(0.1, 100.0); self.trim_arm.setValue(5.0); self.trim_arm.setSuffix(" м")
-        self.trim_eff = QDoubleSpinBox(); self.trim_eff.setRange(0.001, 1.0); self.trim_eff.setValue(0.015); self.trim_eff.setDecimals(3)
-        self.lbl_trim_result = QLabel("Расчет не производился")
-        self.lbl_trim_result.setStyleSheet("color: #2E6B45; font-weight: bold; font-size: 13px;")
-        btn_calc_trim = QPushButton("Рассчитать балансировку")
-        btn_calc_trim.clicked.connect(self.calculate_aerodynamic_trim)
-        lay11.addWidget(QLabel("Плечо ГО (L_ht):"))
-        lay11.addWidget(self.trim_arm)
-        lay11.addWidget(QLabel("Эффективность руля (dCm/d_de):"))
-        lay11.addWidget(self.trim_eff)
-        lay11.addWidget(btn_calc_trim)
-        lay11.addWidget(self.lbl_trim_result)
-        self.settings_stack.addWidget(self.page_trim)
-
         # Page 12: Flow Visualization
         self.page_flow_viz = QWidget()
         lay_viz = QVBoxLayout(self.page_flow_viz)
@@ -1866,8 +1850,8 @@ class MainWindow(QMainWindow):
         ])
         self.settings_stack.addWidget(self.page_info_study)
         self.page_info_results = build_info_page("results", [
-            ("Балансировка", "Подбор отклонения руля высоты",
-             _goto(self.item_trim)),
+            ("Массы и балансировка", "Массы, центровка, устойчивость, δe",
+             _goto(self.item_balance)),
             ("Поле обтекания", "Распределение давлений по поверхности",
              _goto(self.item_flow_viz)),
             ("Поляра и отчёты", "Поляра, наилучшее качество, выгрузка",
@@ -2986,7 +2970,6 @@ class MainWindow(QMainWindow):
             (self.item_mesh, self.page_mesh, "Settings - Mesh 1"),
             (self.item_solver, self.page_solver, "Settings - Solver Settings"),
             (self.item_opt, self.page_opt, "Settings - Multipoint Optimization"),
-            (self.item_trim, self.page_trim, "Settings - Trim & Balancing"),
             (self.item_flow_viz, self.page_flow_viz,
              "Settings - Flow Visualization"),
             (self.item_history, self.page_history,
@@ -6781,30 +6764,6 @@ class MainWindow(QMainWindow):
         self.update_history_table()
         self.log_text.append("История очищена.")
 
-    def calculate_aerodynamic_trim(self):
-        if not self.all_results:
-            QMessageBox.warning(self, "Нет данных",
-                                "Сначала запустите CFD расчёт для получения Cm.")
-            return
-        last_res = self.all_results[-1]
-        if last_res.get("error", True):
-            QMessageBox.warning(self, "Ошибка в расчете",
-                                "Последний CFD расчёт завершился с ошибкой.")
-            return
-        cl = last_res.get("cl", 0.0)
-        cm = last_res.get("cm", 0.0)
-        cm_de = self.trim_eff.value()
-        if abs(cm_de) < 1e-6:
-            QMessageBox.warning(self, "Ошибка", "Эффективность руля не может быть нулевой.")
-            return
-        elevator_deflection = -cm / cm_de
-        self.lbl_trim_result.setText(
-            f"Текущий продольный момент: Cm = {cm:.5f}\n"
-            f"Потребный угол руля высоты: δe = {elevator_deflection:.2f}°\n"
-            f"(для балансировки Cm_total = 0)")
-        self.log_text.append(
-            f"Балансировка: для Cm={cm:.5f} требуется δe={elevator_deflection:.2f}°")
-
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Delete:
             # Удаление выделенных компонентов
@@ -6933,11 +6892,6 @@ class MainWindow(QMainWindow):
         self.opt_target_k.setValue(15)
         if hasattr(self, 'points_table'):
             self.load_opt_points_preset("cruise")
-
-        # Балансировка
-        self.trim_arm.setValue(5.0)
-        self.trim_eff.setValue(0.015)
-        self.lbl_trim_result.setText("Расчет не производился")
 
         # Дерево → Global Definitions
         self.tree.setCurrentItem(self.item_global_defs)
@@ -7377,6 +7331,22 @@ class MainWindow(QMainWindow):
         ax.legend(fontsize=7)
         self.plot_canvas.draw()
         self.bottom_tabs.setCurrentWidget(self.plot_canvas)
+        # Расчётный случай для прочности: манёвренный n_limit или порыв
+        # (что больше). Момент в корне ∝ перегрузке, поэтому прочность
+        # разумно проверять именно на максимуме огибающей.
+        _n_gust = max((g["n_pos"] for g in vnd["gust_points"]),
+                      default=0.0)
+        _n_size = max(float(vnd["n_limit"]), _n_gust)
+        _gust_note = ""
+        if _n_gust > float(vnd["n_limit"]):
+            _gust_note = (
+                "\n\nВНИМАНИЕ: порыв даёт n = %.2f > манёвренного %.2f — "
+                "расчётный случай для прочности ПОРЫВ. На странице "
+                "«Прочность» задайте перегрузку n_y = %.2f."
+                % (_n_gust, vnd["n_limit"], _n_gust))
+            self.log_text.append(
+                "V-n: порыв определяет прочность — для расчёта прочности "
+                "возьмите n_y = %.2f" % _n_gust)
         w["out"].setText(
             "V-n диаграмма построена.\n\n"
             f"Vs={vnd['v_stall']:.1f}  Va={vnd['v_a']:.1f}  "
@@ -7384,8 +7354,10 @@ class MainWindow(QMainWindow):
             f"n ∈ [{vnd['n_min']:.2f}, {vnd['n_limit']:.2f}], "
             f"K_g={vnd['k_g']:.2f}, U={vnd['gust_u']:.1f} м/с\n"
             f"Масса {vnd['mass']:.1f} кг, S={vnd['s_ref']:.2f} м², "
-            f"CL_max={vnd['cl_max']:.2f}, CLα={vnd['cl_alpha']:.2f} 1/рад\n\n"
-            "Красный пунктир — прямые симметричные порывы на Vc и Vd "
+            f"CL_max={vnd['cl_max']:.2f}, CLα={vnd['cl_alpha']:.2f} 1/рад\n"
+            f"Расчётный случай для прочности: n = {_n_size:.2f}"
+            + _gust_note +
+            "\n\nКрасный пунктир — прямые симметричные порывы на Vc и Vd "
             "(FAR-23.341 с ослаблением K_g). Если они выходят за зелёный "
             "контур — прочность определяют расчётные случаи порыва, а не "
             "манёвр.")
