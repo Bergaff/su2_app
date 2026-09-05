@@ -100,6 +100,10 @@ check("ЦМ за НТ — НЕУСТОЙЧИВ",
 rep = format_report(res)
 check("отчёт содержит SM и вердикт",
       "SM" in rep and "Вердикт" in rep and "CL" in rep)
+check("отчёт содержит коридор ЦМ в метрах",
+      "Коридор ЦМ" in rep and res["corridor_m"][0] < res["corridor_m"][1])
+check("НТ позади задней границы коридора ЦМ (устойчивая геометрия)",
+      res["corridor_m"][0] < res["corridor_m"][1] < res["x_np_m"])
 
 print("physics/structural: V-n диаграмма")
 vnd = vn_diagram(mass_kg=1200, s_ref=13.5, cl_max=1.4,
@@ -133,6 +137,15 @@ sa2 = structural_assessment(span=15.0, chord_root=1.5, mass_aircraft=1200.0,
                             mass_wing=600.0, n_limit=3.8)
 check("разгрузка массой крыла уменьшает момент",
       0.0 < sa2["M_root"] < sa["M_root"])
+check("прогиб конца крыла считается и правдоподобен (0..полуразмах)",
+      0.0 < sa["tip_deflection"] < 7.5
+      and 0.0 < sa["tip_deflection_ratio"] < 0.5,
+      "%.3f (%.1f%%)" % (sa["tip_deflection"],
+                         100 * sa["tip_deflection_ratio"]))
+check("прогиб растёт с перегрузкой",
+      structural_assessment(span=15.0, chord_root=1.5, mass_aircraft=1200.0,
+                            mass_wing=600.0, n_limit=6.0)["tip_deflection"]
+      > sa["tip_deflection"])
 
 print()
 if FAIL:

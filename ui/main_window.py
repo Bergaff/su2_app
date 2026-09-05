@@ -3069,6 +3069,32 @@ class MainWindow(QMainWindow):
             # Тип решателя (в т.ч. INC_* для малых скоростей) — чтобы после
             # загрузки проекта комбо-бокс снова показывал выбранное.
             "solver": self.get_solver() if hasattr(self, "combo_solver") else "EULER",
+            # === Конструктивный анализ (массы/центровка/прочность/АУ) ===
+            "balance_items": self._balance_items()
+            if getattr(self, "mb_w", None) else [],
+            "balance_cm_de": (self.mb_w["cm_de"].value()
+                              if getattr(self, "mb_w", None) else 0.015),
+            "structural_params": {
+                "mass_aircraft": self.st_w["mass_aircraft"].value(),
+                "mass_wing": self.st_w["mass_wing"].value(),
+                "mass_from_balance": self.st_w["mass_from_balance"].isChecked(),
+                "n_limit": self.st_w["n_limit"].value(),
+                "t_ratio": self.st_w["t_ratio"].value(),
+                "cap_frac": self.st_w["cap_frac"].value(),
+                "sigma_allow": self.st_w["sigma_allow"].value(),
+                "sf": self.st_w["sf"].value(),
+                "cl_max": self.st_w["cl_max"].value(),
+                "cl_alpha": self.st_w["cl_alpha"].value(),
+                "dist": self.st_w["dist"].currentText(),
+            } if getattr(self, "st_w", None) else {},
+            "aeroelastic_params": {
+                "mass_wing": self.ae_w["mass_wing"].value(),
+                "x_ea_ratio": self.ae_w["x_ea_ratio"].value(),
+                "x_cg_ratio": self.ae_w["x_cg_ratio"].value(),
+                "t_ratio": self.ae_w["t_ratio"].value(),
+                "safety": self.ae_w["safety"].value(),
+                "v_dive": self.ae_w["v_dive"].value(),
+            } if getattr(self, "ae_w", None) else {},
         }
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
@@ -3152,6 +3178,65 @@ class MainWindow(QMainWindow):
                 if idx >= 0:
                     self.combo_flight_preset.setCurrentIndex(idx)
             self.update_isa()
+        # === Конструктивный анализ ====================================
+        if hasattr(self, "mb_w"):
+            self.mb_w["table"].setRowCount(0)
+            for it in data.get("balance_items", []):
+                r = self.mb_w["table"].rowCount()
+                self.mb_w["table"].insertRow(r)
+                vals = [str(it.get("name", "")),
+                        f"{float(it.get('mass', 0.0) or 0.0):.3f}",
+                        f"{float(it.get('position', (0, 0, 0))[0]):.3f}",
+                        f"{float(it.get('position', (0, 0, 0))[1]):.3f}",
+                        f"{float(it.get('position', (0, 0, 0))[2]):.3f}"]
+                for c, v2 in enumerate(vals):
+                    self.mb_w["table"].setItem(r, c, QTableWidgetItem(v2))
+            try:
+                self.mb_w["cm_de"].setValue(
+                    float(data.get("balance_cm_de", 0.015)))
+            except Exception:
+                pass
+        sp = data.get("structural_params") or {}
+        if sp and hasattr(self, "st_w"):
+            try:
+                self.st_w["mass_aircraft"].setValue(
+                    float(sp.get("mass_aircraft", 1200.0)))
+                self.st_w["mass_wing"].setValue(
+                    float(sp.get("mass_wing", 600.0)))
+                self.st_w["mass_from_balance"].setChecked(
+                    bool(sp.get("mass_from_balance", True)))
+                self.st_w["n_limit"].setValue(float(sp.get("n_limit", 3.8)))
+                self.st_w["t_ratio"].setValue(float(sp.get("t_ratio", 0.12)))
+                self.st_w["cap_frac"].setValue(float(sp.get("cap_frac", 0.02)))
+                self.st_w["sigma_allow"].setValue(
+                    float(sp.get("sigma_allow", 2.8e8)))
+                self.st_w["sf"].setValue(float(sp.get("sf", 1.5)))
+                self.st_w["cl_max"].setValue(float(sp.get("cl_max", 0.0)))
+                self.st_w["cl_alpha"].setValue(
+                    float(sp.get("cl_alpha", 0.0)))
+                _di = str(sp.get("dist", "elliptic"))
+                _ix = self.st_w["dist"].findText(_di)
+                if _ix >= 0:
+                    self.st_w["dist"].setCurrentIndex(_ix)
+            except Exception as e:
+                self.log_text.append(
+                    f"Внимание: Прочность: частичная загрузка: {e}")
+        ap = data.get("aeroelastic_params") or {}
+        if ap and hasattr(self, "ae_w"):
+            try:
+                self.ae_w["mass_wing"].setValue(
+                    float(ap.get("mass_wing", 600.0)))
+                self.ae_w["x_ea_ratio"].setValue(
+                    float(ap.get("x_ea_ratio", 0.40)))
+                self.ae_w["x_cg_ratio"].setValue(
+                    float(ap.get("x_cg_ratio", 0.38)))
+                self.ae_w["t_ratio"].setValue(float(ap.get("t_ratio", 0.12)))
+                self.ae_w["safety"].setValue(float(ap.get("safety", 1.15)))
+                self.ae_w["v_dive"].setValue(float(ap.get("v_dive", 0.0)))
+            except Exception as e:
+                self.log_text.append(
+                    f"Внимание: Аэроупругость: частичная загрузка: {e}")
+        # ==============================================================
         # Настройки нагрузки и вычислителя
         device = data.get("compute_device")
         # Новый формат (слайдеры процентов)

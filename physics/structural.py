@@ -43,6 +43,48 @@ SAFETY_FACTOR_DEFAULT = 1.5       # авиационный коэффициен�
 RHO_ALUMINUM = 2700.0             # кг/м³
 SIGMA_ALLOW_ALUMINUM = 2.8e8      # Па (допустимое, Д16Т с запасом по ресурсу)
 TAU_ALLOW_ALUMINUM = 1.6e8        # Па
+E_ALUMINUM = 7.2e10               # Па, модуль Юнга Д16Т
+
+
+def tip_deflection(L_total: float, span: float, EI: float,
+                   dist: str = "elliptic", mass_wing: float = 0.0,
+                   n_load: float = 1.0, n_points: int = 501) -> float:
+    """Прогиб конца консольного крыла под той же нагрузкой, что и корень.
+
+    Изгибная жёсткость эквивалентного лонжерона постоянна по размаху:
+    ``EI = E · (2·A_cap) · (h/2)²`` (две полки на ±h/2). Интегрирование
+    двукратным трапецеидальным правилом на сетке η∈[0,1]:
+    M(η) → κ=M/EI → θ=∫κ → δ=∫θ. Трапеции для консоли с максимумом
+    нагрузки в корне занижают прогиб на ~3% — в безопасную сторону
+    несущественно, оценка порядковая.
+
+    Возвращает прогиб конца, м (положительный вниз-вверх не различаем).
+    """
+    if EI <= 0.0 or span <= 0.0 or L_total <= 0.0:
+        return 0.0
+    s = span / 2.0
+    eta = np.linspace(0.0, 1.0, int(n_points))
+    shape = spanwise_shape(eta * s, s, dist)
+    shape_i, shape_m = _shape_integral(s, dist)
+    q_aero = L_total / (2.0 * s * shape_i) * shape
+    q_inertia = ((mass_wing * G0 * n_load) / (2.0 * s * shape_i)) * shape
+    w = np.clip(q_aero - q_inertia, 0.0, None)   # Н/м, неотрицательная
+    # V(η) = ∫_η^1 w·s·dξ;  M(η) = ∫_η^1 V·s·dξ  (обратные накопления)
+    V = np.zeros_like(eta)
+    M = np.zeros_like(eta)
+    deta = 1.0 / (len(eta) - 1)
+    for i in range(len(eta) - 2, -1, -1):
+        V[i] = V[i + 1] + 0.5 * s * deta * (w[i] + w[i + 1])
+    for i in range(len(eta) - 2, -1, -1):
+        M[i] = M[i + 1] + 0.5 * s * deta * (V[i] + V[i + 1])
+    kappa = M / float(EI)
+    theta = np.zeros_like(eta)
+    delta = np.zeros_like(eta)
+    for i in range(1, len(eta)):
+        theta[i] = theta[i - 1] + 0.5 * s * deta * (kappa[i - 1] + kappa[i])
+    for i in range(1, len(eta)):
+        delta[i] = delta[i - 1] + 0.5 * s * deta * (theta[i - 1] + theta[i])
+    return float(delta[-1])
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +328,14 @@ def structural_assessment(span: float, chord_root: float,
     mass = wing_structural_mass(st["cap_area"], span, chord_root,
                                 t_ratio=t_ratio, web_thickness=web_thickness)
 
+    # Прогиб конца крыла на той же расчётной перегрузке: связь с
+    # жёсткостью (и косвенно с флаттером — мягкое крыло раньше
+    # флаттерует). EI эквивалентного лонжерона.
+    EI = E_ALUMINUM * (2.0 * st["cap_area"]) * (st["spar_height"] / 2.0) ** 2
+    defl = tip_deflection(L_total, span, EI, dist=dist,
+                          mass_wing=mass_wing, n_load=float(n_limit))
+    defl_ratio = defl / max(span / 2.0, 1e-9)
+
     ms_sigma = (sigma_allow / safety_factor) / max(st["sigma"], 1e-9) - 1.0
     ms_tau = (tau_allow / safety_factor) / max(st["tau"], 1e-9) - 1.0
     ok = bool(ms_sigma >= 0.0 and ms_tau >= 0.0)
@@ -304,6 +354,9 @@ def structural_assessment(span: float, chord_root: float,
         "MS_tau": ms_tau,
         "safety_factor": safety_factor,
         "n_limit": n_limit,
+        "EI": float(EI),
+        "tip_deflection": float(defl),
+        "tip_deflection_ratio": float(defl_ratio),
         "ok": ok,
         "verdict": ("Прочность обеспечена (оценочно)" if ok else
                     "НЕ ОБЕСПЕЧЕНА: увеличьте полки лонжерона "
@@ -331,5 +384,7 @@ def format_report(res: Dict[str, object]) -> str:
         f"Масса конструкции    : {_fmt(res.get('mass_estimate'), 'кг', 1)}",
         f"Запас по σ           : {_fmt(res.get('MS_sigma'), '', 2)}",
         f"Запас по τ           : {_fmt(res.get('MS_tau'), '', 2)}",
+        f"Прогиб конца крыла   : {_fmt(res.get('tip_deflection'), 'м', 3)}"
+        f"  ({_fmt(res.get('tip_deflection_ratio'), '', 3)} полуразмаха)",
         f"Вердикт              : {res.get('verdict')}",
     ])

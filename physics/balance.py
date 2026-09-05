@@ -229,9 +229,6 @@ def balance_assessment(items: Sequence[dict], polar: Dict[str, np.ndarray],
                     "verdict": "Центр масс не определён (нет масс) или "
                                "нет x_le_MAC — SM не считается."})
         return out
-    x_cg_c = (float(cg[0]) - float(x_le_mac)) / float(mac)
-    sm = static_margin(x_np, x_cg_c)
-    out.update({"x_cg_over_c": float(x_cg_c), "sm": float(sm)})
     # Допуск центровки: (минимальный запас — задняя граница ЦМ,
     # максимальный — передняя; слишком стабильно = рулю не хватает
     # мощности поднять нос). По умолчанию 5%..30% САХ.
@@ -241,6 +238,17 @@ def balance_assessment(items: Sequence[dict], polar: Dict[str, np.ndarray],
     except (TypeError, ValueError, IndexError):
         _sm_min, _sm_max = 0.05, 0.30
     out["sm_limits"] = (_sm_min, _sm_max)
+    x_cg_c = (float(cg[0]) - float(x_le_mac)) / float(mac)
+    sm = static_margin(x_np, x_cg_c)
+    out.update({"x_cg_over_c": float(x_cg_c), "sm": float(sm),
+                # Те же величины в метрах модели + коридор ЦМ:
+                # задняя граница = НТ − SM_min, передняя = НТ − SM_max.
+                "x_np_m": float(x_le_mac) + x_np * float(mac),
+                "x_cg_m": float(cg[0]),
+                "corridor_m": (float(x_le_mac)
+                               + (x_np - _sm_max) * float(mac),
+                               float(x_le_mac)
+                               + (x_np - _sm_min) * float(mac))})
     if sm < 0.0:
         verdict = "НЕУСТОЙЧИВ: ЦМ позади нейтральной точки"
     elif sm < _sm_min:
@@ -324,6 +332,12 @@ def format_report(res: Dict[str, object]) -> str:
         lines.append(f"Запас устойчивости SM : {_fmt(res.get('sm'), '', 3)}"
                      f"  (допуск {_fmt(_lim[0] * 100, '%', 0)}.."
                      f"{_fmt(_lim[1] * 100, '%', 0)} САХ)")
+    if res.get("x_np_m") is not None:
+        lines.append(f"Нейтральная точка, X  : {_fmt(res.get('x_np_m'), 'м', 3)}")
+    if res.get("corridor_m") is not None:
+        _c = res["corridor_m"]
+        lines.append(f"Коридор ЦМ по X       : {_fmt(_c[0], 'м', 3)}.."
+                     f"{_fmt(_c[1], 'м', 3)}  (допустимое положение ЦМ)")
     lines.append(f"Вердикт               : {res.get('verdict', '—')}")
     if res.get("aoa_trim") is not None:
         lines.append(f"Балансировка: CL = "
