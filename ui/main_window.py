@@ -804,6 +804,8 @@ class MainWindow(QMainWindow):
         results_node = QTreeWidgetItem(root_item, ["Results"])
         self.item_results = results_node
         self.item_trim = QTreeWidgetItem(results_node, ["Trim & Balancing (Балансировка)"])
+        self.item_balance = QTreeWidgetItem(
+            results_node, ["Mass & Balance (Массы и центровка)"])
         self.item_flow_viz = QTreeWidgetItem(results_node, ["Flow Visualization (Поле обтекания)"])
         self.item_history = QTreeWidgetItem(results_node, ["Generation History"])
         # ТЗ: «Спецфункции» и «Формат конфигурации»
@@ -1811,15 +1813,22 @@ class MainWindow(QMainWindow):
 
         # Page 14-17: аэроупругость, прочность, спецфункции, пресеты (ТЗ)
         from ui.analysis_pages import (
-            build_aeroelastic_page, build_presets_page, build_info_page,
-            build_specials_page, build_structural_page)
+            build_aeroelastic_page, build_balance_page, build_presets_page,
+            build_info_page, build_specials_page, build_structural_page)
         self.page_aeroelastic, self.ae_w = build_aeroelastic_page(
             on_check=self.run_aeroelastic_check,
             on_plot=self.plot_vg_diagram)
         self.settings_stack.addWidget(self.page_aeroelastic)
         self.page_structural, self.st_w = build_structural_page(
-            on_calc=self.run_structural_check)
+            on_calc=self.run_structural_check,
+            on_vn=self.plot_vn_diagram)
         self.settings_stack.addWidget(self.page_structural)
+        self.page_balance, self.mb_w = build_balance_page(
+            on_fill=self.balance_fill_from_bodies,
+            on_add=self.balance_add_row,
+            on_remove=self.balance_remove_row,
+            on_calc=self.run_balance_check)
+        self.settings_stack.addWidget(self.page_balance)
         self.page_specials, self.sp_w = build_specials_page(
             on_polar=self.build_polar_from_results,
             on_report=self.export_analysis_report,
@@ -2986,6 +2995,8 @@ class MainWindow(QMainWindow):
              "Settings - Aeroelasticity"),
             (self.item_structural, self.page_structural,
              "Settings - Strength"),
+            (self.item_balance, self.page_balance,
+             "Settings - Mass & Balance"),
             (self.item_specials, self.page_specials,
              "Settings - Special Functions"),
             (self.item_presets, self.page_presets,
@@ -6977,25 +6988,72 @@ class MainWindow(QMainWindow):
     # АЭРОУПРУГОСТЬ (ТЗ, средний приоритет)
     # =============================================================
     def _aeroelastic_inputs(self) -> dict:
-        """Параметры для оценки аэроупругости; при флажке — из модели."""
+        """Параметры для оценки аэроупругости; при флажке — из модели.
+
+        Приоритет источника размеров: (1) mesh тела с ролью «крыло»
+        (wing_reference_from_pv — реальная геометрия, в т.ч. импортная),
+        (2) спинбоксы генератора крыла, (3) поля страницы. Условия
+        полёта (ρ, V) берутся текущие, со вкладки полёта: ρ по высоте
+        через МСА, V_dive = 1.4·V, если оставлена «= крейсерская».
+        """
         w = self.ae_w
         span = w["span"].value()
         chord_root = w["chord_root"].value()
         chord_tip = w["chord_tip"].value()
         if w["fill_from_model"].isChecked():
+            geo = self._wing_geometry_ref()
+            if geo:
+                span = geo["span"]
+                chord_root = geo["chord_root"]
+                chord_tip = geo["chord_tip"]
+            else:
+                # Фолбэк: встроенный генератор крыла (прежнее поведение)
+                try:
+                    span = float(self.w_span.value())
+                    chord_root = float(self.w_chord_root.value())
+                    chord_tip = float(self.w_chord_tip.value())
+                except Exception:
+                    pass
+            w["span"].setValue(span)
+            w["chord_root"].setValue(chord_root)
+            w["chord_tip"].setValue(chord_tip)
+        v_cruise = w["v_cruise"].value()
+        if w["fill_from_model"].isChecked() and self.flight.speed_m_s > 1.0:
+            v_cruise = float(self.flight.speed_m_s)
+            w["v_cruise"].setValue(v_cruise)
+        v_dive = w["v_dive"].value()
+        if w["fill_from_model"].isChecked() and v_dive <= 0:
+            v_dive = 1.4 * v_cruise
+            w["v_dive"].setValue(v_dive)
+        rho = w["rho"].value()
+        if w["fill_from_model"].isChecked():
             try:
-                span = float(self.w_span.value())
-                chord_root = float(self.w_chord_root.value())
-                chord_tip = float(self.w_chord_tip.value())
-                w["span"].setValue(span)
-                w["chord_root"].setValue(chord_root)
-                w["chord_tip"].setValue(chord_tip)
+                rho = float(isa_atmosphere(self.flight.altitude_m)[2])
+                w["rho"].setValue(rho)
             except Exception:
                 pass
-        v_dive = w["v_dive"].value()
+        mass_wing = w["mass_wing"].value()
+        if (w["fill_from_model"].isChecked()
+                and getattr(self, "_last_balance_mass", 0.0) > 0.0):
+            # Масса крыла из таблицы баланса: компонент с ролью «крыло»,
+            # иначе половина полной массы как оценка сверху.
+            _bw = 0.0
+            _rows = self._balance_items()
+            _wing_body = next((b for b in self.bodies
+                               if b["role"] == "wing"), None)
+            _wing_name = (_wing_body or {}).get("name", "")
+            for _it in _rows:
+                if _wing_name and _it["name"] == _wing_name:
+                    _bw = _it["mass"]
+                    break
+            if _bw <= 0.0:
+                _bw = 0.5 * float(self._last_balance_mass)
+            if _bw > 0.0:
+                mass_wing = _bw
+                w["mass_wing"].setValue(mass_wing)
         return {"span": span, "chord_root": chord_root,
-                "chord_tip": chord_tip, "mass_wing": w["mass_wing"].value(),
-                "rho": w["rho"].value(), "V_cruise": w["v_cruise"].value(),
+                "chord_tip": chord_tip, "mass_wing": mass_wing,
+                "rho": rho, "V_cruise": v_cruise,
                 "V_dive": (v_dive if v_dive > 0 else None),
                 "t_ratio": w["t_ratio"].value(),
                 "x_ea_ratio": w["x_ea_ratio"].value(),
@@ -7083,11 +7141,33 @@ class MainWindow(QMainWindow):
         w = self.st_w
         try:
             from physics import structural as ST
+            span = w["span"].value()
             chord = w["chord_root"].value()
+            # dict.get — чтобы фейковые окна тестов без новых полей не
+            # падали: отсутствие чекбокса = старое поведение.
+            if w.get("fill_from_model") and w["fill_from_model"].isChecked():
+                # Размеры из реальной геометрии (крыло-тело), фолбэк —
+                # RefData по размаху, затем поля страницы.
+                geo = self._wing_geometry_ref()
+                if geo:
+                    span = geo["span"]
+                    chord = geo["chord_root"]
+                    w["span"].setValue(span)
+                    w["chord_root"].setValue(chord)
+                else:
+                    try:
+                        span = float(self.calculate_reference_data()[1]) / \
+                            max(chord, 1e-9)
+                    except Exception:
+                        pass
+            if (w.get("mass_from_balance")
+                    and w["mass_from_balance"].isChecked()
+                    and getattr(self, "_last_balance_mass", 0.0) > 1.0):
+                w["mass_aircraft"].setValue(float(self._last_balance_mass))
             cap_area = (w["cap_frac"].value() * chord
                         * max(w["t_ratio"].value() * chord, 1e-6))
             res = ST.structural_assessment(
-                span=w["span"].value(), chord_root=chord,
+                span=span, chord_root=chord,
                 mass_aircraft=w["mass_aircraft"].value(),
                 mass_wing=w["mass_wing"].value(),
                 n_limit=w["n_limit"].value(), dist=w["dist"].currentText(),
@@ -7104,6 +7184,214 @@ class MainWindow(QMainWindow):
             f"τ = {res['tau'] / 1e6:.1f} МПа, запас по σ "
             f"{res['MS_sigma']:+.2f}")
         self._last_structural = res
+
+        w["out"].setText(text)
+        self.log_text.append(
+            f"Прочность: σ = {res['sigma'] / 1e6:.1f} МПа, "
+            f"τ = {res['tau'] / 1e6:.1f} МПа, запас по σ "
+            f"{res['MS_sigma']:+.2f}")
+        self._last_structural = res
+
+    def _wing_geometry_ref(self):
+        """Размеры крыла из РЕАЛЬНОЙ геометрии (mesh тела с ролью «крыло»).
+
+        Возвращает словарь {'span', 'chord_root', 'chord_tip', 'mac',
+        's_ref'} или None (нет крыла / не посчиталось).
+        """
+        wing = next((b for b in self.bodies if b["role"] == "wing"), None)
+        if not wing or wing.get("mesh") is None:
+            return None
+        try:
+            from geometry.reference import wing_reference_from_pv
+            geo = wing_reference_from_pv(wing["mesh"])
+        except Exception:
+            return None
+        if not geo or float(geo.get("mac", 0.0)) <= 1e-9:
+            return None
+        return {"span": float(geo["span"]),
+                "chord_root": float(geo["chord_root"]),
+                "chord_tip": float(geo["chord_tip"]),
+                "mac": float(geo["mac"]),
+                "s_ref": float(geo["area"])}
+
+    def balance_add_row(self):
+        t = self.mb_w["table"]
+        t.insertRow(t.rowCount())
+
+    def balance_remove_row(self):
+        t = self.mb_w["table"]
+        r = t.currentRow()
+        if r >= 0:
+            t.removeRow(r)
+
+    def balance_fill_from_bodies(self):
+        """Строки из загруженных тел: имя + габаритный центр (масса = 0)."""
+        t = self.mb_w["table"]
+        t.setRowCount(0)
+        for b in self.bodies:
+            mesh = b.get("mesh")
+            if mesh is None:
+                continue
+            r = t.rowCount()
+            t.insertRow(r)
+            bb = mesh.bounds  # x0 x1 y0 y1 z0 z1
+            vals = [str(b.get("name", "тело")), "0.0",
+                    f"{0.5 * (bb[0] + bb[1]):.3f}",
+                    f"{0.5 * (bb[2] + bb[3]):.3f}",
+                    f"{0.5 * (bb[4] + bb[5]):.3f}"]
+            for c, val in enumerate(vals):
+                t.setItem(r, c, QTableWidgetItem(val))
+        self.log_text.append(
+            f"Балансировка: компонентов из модели — {t.rowCount()}; "
+            "заполните массы (и уточните ЦМ при необходимости).")
+
+    def _balance_items(self) -> list:
+        """Таблица баланса → список для physics.balance."""
+        t = self.mb_w["table"]
+        items = []
+        for r in range(t.rowCount()):
+            def _v(c, row=r):
+                it = t.item(row, c)
+                return it.text().strip() if it else ""
+            try:
+                mass = float(_v(1))
+            except ValueError:
+                mass = 0.0
+            try:
+                pos = (float(_v(2)), float(_v(3)), float(_v(4)))
+            except ValueError:
+                continue
+            items.append({"name": _v(0), "mass": mass, "position": pos})
+        return items
+
+    def run_balance_check(self):
+        """Полная центровка + устойчивость + балансировка."""
+        from physics.balance import balance_assessment, format_report
+        try:
+            items = self._balance_items()
+            ref = self.calculate_reference_data()  # (Lref, Sref, ox, oy, oz)
+            mac = max(float(ref[0]), 1e-9)
+            x_le_mac = float(ref[2]) - 0.25 * mac
+            from postprocessing.polar import build_polar
+            polar = build_polar(self.all_results)
+            res = balance_assessment(
+                items, polar, mac=mac, x_ref_over_c=0.25,
+                x_le_mac=x_le_mac,
+                cm_de=(self.mb_w["cm_de"].value() or None))
+        except Exception as e:
+            self.mb_w["out"].setText(
+                f"Внимание: Не удалось выполнить расчёт: {e}")
+            self.log_text.append(f"Внимание: Балансировка: {e}")
+            return
+        text = format_report(res)
+        text += ("\n\nМетод: ЦМ — взвешенное среднее по компонентам; "
+                 "нейтральная точка — наклон dCm/dCL расчётной поляры "
+                 "относительно точки RefData O (0.25 САХ); SM = x_np − "
+                 "x_цг в долях САХ. Оценка ранней стадии проектирования.")
+        self.mb_w["out"].setText(text)
+        self._last_balance = res
+        m = float(res.get("m_total") or 0.0)
+        if m > 0:
+            self._last_balance_mass = m
+            if self.st_w["mass_from_balance"].isChecked():
+                self.st_w["mass_aircraft"].setValue(m)
+        sm = res.get("sm")
+        self.log_text.append(
+            "Балансировка: масса %.1f кг, SM %s"
+            % (m, "—" if sm is None else f"{sm:+.3f}"))
+        self.log_text.append(str(res.get("verdict", "")))
+
+    def plot_vn_diagram(self):
+        """V-n огибающая (манёвр + порыв) на графике результатов."""
+        from physics.structural import vn_diagram
+        w = self.st_w
+        try:
+            if (w["mass_from_balance"].isChecked()
+                    and getattr(self, "_last_balance_mass", 0.0) > 1.0):
+                mass = float(self._last_balance_mass)
+            else:
+                mass = w["mass_aircraft"].value()
+            s_ref = 0.0
+            span = w["span"].value()
+            mean_chord = None
+            if w["fill_from_model"].isChecked():
+                geo = self._wing_geometry_ref()
+                if geo:
+                    span = geo["span"]
+                    s_ref = geo["s_ref"]
+                    w["span"].setValue(span)
+                    mean_chord = geo["mac"]
+                    w["chord_root"].setValue(geo["chord_root"])
+            if s_ref <= 0:
+                s_ref = float(self.calculate_reference_data()[1])
+            # CL_max / CL_alpha: из полей (0 = авто → из поляры расчётов)
+            cl_max = w["cl_max"].value() or None
+            cl_alpha = w["cl_alpha"].value() or None
+            if cl_max is None or cl_alpha is None:
+                from postprocessing.polar import (build_polar,
+                                                  linear_fit_cl_alpha,
+                                                  stall_point)
+                pol = build_polar(self.all_results)
+                if cl_alpha is None and pol["aoa"].size >= 2:
+                    cl_alpha = linear_fit_cl_alpha(
+                        pol["aoa"], pol["cl"])["cl_alpha_rad"]
+                if cl_max is None:
+                    st = stall_point(pol)
+                    cl_max = st["cl"] if st else None
+            cl_max = cl_max or 1.4
+            cl_alpha = cl_alpha or 5.0
+            v_c = max(self.flight.speed_m_s, 1.0)
+            v_d_field = self.ae_w["v_dive"].value()
+            v_d = v_d_field if v_d_field > 0 else 1.4 * v_c
+            rho = isa_atmosphere(self.flight.altitude_m)[2]
+            vnd = vn_diagram(mass_kg=mass, s_ref=s_ref, cl_max=cl_max,
+                             cl_alpha_per_rad=cl_alpha, v_cruise=v_c,
+                             v_dive=v_d, n_limit=w["n_limit"].value(),
+                             rho=rho,
+                             mean_chord=(mean_chord if mean_chord
+                                         else (s_ref / span if span > 0
+                                               else None)))
+        except Exception as e:
+            w["out"].setText(f"Внимание: V-n не построена: {e}")
+            self.log_text.append(f"Внимание: V-n диаграмма: {e}")
+            return
+        ax = self.plot_canvas.axes1
+        ax.clear()
+        ax.grid(True, linestyle="--", alpha=0.5)
+        ax.tick_params(labelsize=8)
+        styles = {"срыв+манёвр (верх)": ("#1f77b4", 1.6, "-"),
+                  "срыв (низ)": ("#1f77b4", 1.6, "-"),
+                  "ограничение": ("#2E6B45", 1.6, "-"),
+                  "порывы": ("#9B2C2C", 1.4, "--")}
+        for label, pts in vnd["curves"]:
+            c, lw, ls = styles.get(label, ("#666", 1.0, ":"))
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], ls,
+                    color=c, lw=lw, label=label)
+        ax.axhline(1.0, color="k", lw=0.6, ls=":")
+        ax.axvline(vnd["v_stall"], color="#888", lw=0.8, ls=":")
+        ax.set_title("V-n диаграмма (манёвр + порыв, K_g=%.2f)"
+                     % vnd["k_g"], fontsize=9, fontweight="bold",
+                     color="#22384A")
+        ax.set_xlabel("Скорость, м/с", fontsize=8)
+        ax.set_ylabel("Перегрузка n", fontsize=8)
+        ax.legend(fontsize=7)
+        self.plot_canvas.draw()
+        self.bottom_tabs.setCurrentWidget(self.plot_canvas)
+        w["out"].setText(
+            "V-n диаграмма построена.\n\n"
+            f"Vs={vnd['v_stall']:.1f}  Va={vnd['v_a']:.1f}  "
+            f"Vc={vnd['v_cruise']:.1f}  Vd={vnd['v_dive']:.1f} м/с\n"
+            f"n ∈ [{vnd['n_min']:.2f}, {vnd['n_limit']:.2f}], "
+            f"K_g={vnd['k_g']:.2f}, U={vnd['gust_u']:.1f} м/с\n"
+            f"Масса {vnd['mass']:.1f} кг, S={vnd['s_ref']:.2f} м², "
+            f"CL_max={vnd['cl_max']:.2f}, CLα={vnd['cl_alpha']:.2f} 1/рад\n\n"
+            "Красный пунктир — прямые симметричные порывы на Vc и Vd "
+            "(FAR-23.341 с ослаблением K_g). Если они выходят за зелёный "
+            "контур — прочность определяют расчётные случаи порыва, а не "
+            "манёвр.")
+        self.log_text.append(
+            f"V-n: Vs={vnd['v_stall']:.1f} м/с, Va={vnd['v_a']:.1f} м/с, "
+            f"K_g={vnd['k_g']:.2f}")
 
     # =============================================================
     # СПЕЦФУНКЦИИ: ПОЛЯРА И ОТЧЁТЫ (ТЗ)

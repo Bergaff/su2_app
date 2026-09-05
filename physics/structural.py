@@ -161,7 +161,105 @@ def wing_structural_mass(cap_area: float, span: float, chord_root: float,
 
 
 # ---------------------------------------------------------------------------
-# 3. Оценка целиком
+# 4. V-n диаграмма (манёвр + порыв)
+# ---------------------------------------------------------------------------
+
+def vn_diagram(mass_kg: float, s_ref: float, cl_max: float,
+               cl_alpha_per_rad: float, v_cruise: float, v_dive: float,
+               n_limit: float = 3.8, n_min: Optional[float] = None,
+               rho: float = 1.225, gust_u: float = 15.0,
+               cl_neg: Optional[float] = None,
+               v_stall: Optional[float] = None,
+               mean_chord: Optional[float] = None) -> Dict[str, object]:
+    """Огибающая перегрузок: манёвр + прямой симметричный порыв.
+
+    Манёвренная часть: параболы срыва ``n = ρ·V²·S·CL_max/(2·W)``
+    (положительная) и зеркальная на ``cl_neg`` (отрицательная),
+    ограниченные ``n_limit`` и ``n_min`` (по умолчанию −0.4·n_limit,
+    нормальная категория FAR-23).
+
+    Порыв (FAR-23.341)::
+
+        Δn = K_g · ρ·V·U·CL_α / (2·W/S)
+
+    с коэффициентом ослабления ``K_g = 0.88·μ/(2.3+μ)``,
+    ``μ = 2·(W/S)/(ρ·c̄·CL_α·g)`` — если задана средняя хорда
+    ``mean_chord``; без неё K_g = 1 (в запас, помечается в отчёте).
+    ``gust_u`` — градиент порыва, м/с (15.0 ≈ 49 fps, реванш-порыв).
+
+    Возвращает кривые для отрисовки и ключевые скорости/перегрузки.
+    """
+    W = max(float(mass_kg), 1e-6) * G0
+    S = max(float(s_ref), 1e-6)
+    ws = W / S
+    cl_pos = max(float(cl_max), 1e-3)
+    cl_negv = abs(float(cl_neg)) if cl_neg else 0.5 * cl_pos
+    n_lim = float(n_limit)
+    n_min_v = float(n_min) if n_min is not None else -0.4 * n_lim
+    cl_a = max(float(cl_alpha_per_rad), 1e-3)
+
+    k_g = 1.0
+    if mean_chord and float(mean_chord) > 1e-6:
+        mu_g = 2.0 * ws / (rho * float(mean_chord) * cl_a * G0)
+        k_g = 0.88 * mu_g / (2.3 + mu_g)
+        k_g = min(max(k_g, 0.2), 1.0)
+
+    v_s = (math.sqrt(2.0 * ws / (rho * cl_pos))
+           if v_stall is None else float(v_stall))
+    v_a = v_s * math.sqrt(n_lim)
+    v_c = max(float(v_cruise), 1e-3)
+    v_d = max(float(v_dive), v_c)
+
+    def _n_stall_pos(v):
+        return min(n_lim, rho * v * v * S * cl_pos / (2.0 * W))
+
+    def _n_stall_neg(v):
+        return max(n_min_v, -rho * v * v * S * cl_negv / (2.0 * W))
+
+    def _dn_gust(v):
+        return k_g * rho * v * gust_u * cl_a / (2.0 * ws)
+
+    # Кривые: [ (метка, [(V, n), ...]), ... ]
+    curves = []
+    pts = [(0.0, 0.0)]
+    n_pts = 40
+    for i in range(1, n_pts + 1):
+        v = v_a * i / n_pts
+        pts.append((v, _n_stall_pos(v)))
+    curves.append(("срыв+манёвр (верх)", pts))
+    pts = [(0.0, 0.0)]
+    v_neg_lim = v_s * math.sqrt(abs(n_min_v) / cl_negv * cl_pos) \
+        if cl_negv > 1e-9 else v_a
+    v_neg_lim = max(min(v_neg_lim, v_d), 1e-3)
+    for i in range(1, n_pts + 1):
+        v = v_neg_lim * i / n_pts
+        pts.append((v, _n_stall_neg(v)))
+    curves.append(("срыв (низ)", pts))
+    # Контур: Va—Vd на n_limit, Vd вертикаль, Vd—0 на n_min
+    curves.append(("ограничение", [(v_a, n_lim), (v_d, n_lim),
+                                   (v_d, n_min_v), (0.0, n_min_v)]))
+    # Порывы на Vc и Vd
+    gust_pts = []
+    for v, tag in ((v_c, "Vc"), (v_d, "Vd")):
+        base = _n_stall_pos(v)
+        dn = _dn_gust(v)
+        gust_pts.append({"v": v, "tag": tag,
+                         "n_pos": base + dn, "n_neg": base - dn})
+    curves.append(("порывы", [(g["v"], g["n_pos"]) for g in gust_pts]
+                    + [(g["v"], g["n_neg"]) for g in gust_pts][::-1]))
+
+    return {
+        "v_stall": v_s, "v_a": v_a, "v_cruise": v_c, "v_dive": v_d,
+        "n_limit": n_lim, "n_min": n_min_v, "W_S": ws,
+        "gust_u": gust_u, "curves": curves, "gust_points": gust_pts,
+        "k_g": k_g,
+        "rho": rho, "mass": float(mass_kg), "s_ref": S,
+        "cl_max": cl_pos, "cl_alpha": cl_a,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Оценка целиком
 # ---------------------------------------------------------------------------
 
 def structural_assessment(span: float, chord_root: float,

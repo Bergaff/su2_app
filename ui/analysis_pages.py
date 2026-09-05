@@ -118,7 +118,7 @@ def build_aeroelastic_page(on_check=None, on_plot=None) -> tuple:
 # Прочность
 # ---------------------------------------------------------------------------
 
-def build_structural_page(on_calc=None) -> tuple:
+def build_structural_page(on_calc=None, on_vn=None) -> tuple:
     """Страница «Прочность»: изгибающий момент и запас в корневом сечении."""
     page = QWidget()
     lay = QVBoxLayout(page)
@@ -131,6 +131,11 @@ def build_structural_page(on_calc=None) -> tuple:
     w["mass_aircraft"].setValue(1200.0); w["mass_aircraft"].setSuffix(" кг")
     w["mass_wing"] = QDoubleSpinBox(); w["mass_wing"].setRange(0.0, 1e5)
     w["mass_wing"].setValue(600.0); w["mass_wing"].setSuffix(" кг")
+    w["mass_from_balance"] = QCheckBox("Масса ЛА из раздела «Балансировка»")
+    w["mass_from_balance"].setToolTip(
+        "Полная масса берётся из таблицы компонентов раздела «Массы и "
+        "балансировка» (если она заполнена), а не из поля выше")
+    w["mass_from_balance"].setChecked(True)
     w["n_limit"] = QDoubleSpinBox(); w["n_limit"].setRange(1.0, 15.0)
     w["n_limit"].setValue(3.8); w["n_limit"].setSingleStep(0.1)
     w["n_limit"].setToolTip("Эксплуатационная перегрузка (для ЛА общего "
@@ -139,14 +144,18 @@ def build_structural_page(on_calc=None) -> tuple:
     w["span"].setValue(15.0); w["span"].setSuffix(" м")
     w["chord_root"] = QDoubleSpinBox(); w["chord_root"].setRange(0.05, 30.0)
     w["chord_root"].setValue(1.5); w["chord_root"].setSuffix(" м")
+    w["fill_from_model"] = QCheckBox("Размеры из геометрии модели (RefData)")
+    w["fill_from_model"].setChecked(True)
     w["dist"] = QComboBox()
     w["dist"].addItems(["elliptic", "uniform", "triangular"])
     w["dist"].setToolTip("Закон распределения подъёмной силы по размаху")
     f.addRow("Масса ЛА:", w["mass_aircraft"])
+    f.addRow(w["mass_from_balance"])
     f.addRow("Масса крыла:", w["mass_wing"])
     f.addRow("Перегрузка n_y:", w["n_limit"])
     f.addRow("Размах:", w["span"])
     f.addRow("Хорда в корне:", w["chord_root"])
+    f.addRow(w["fill_from_model"])
     f.addRow("Распределение:", w["dist"])
     lay.addWidget(gb)
 
@@ -168,16 +177,96 @@ def build_structural_page(on_calc=None) -> tuple:
     f2.addRow("Коэф. запаса:", w["sf"])
     lay.addWidget(gb2)
 
+    gb3 = QGroupBox("Для V-n диаграммы (0 = взять из поляры/RefData)")
+    f3 = QFormLayout(gb3)
+    w["cl_max"] = QDoubleSpinBox(); w["cl_max"].setRange(0.2, 4.0)
+    w["cl_max"].setValue(0.0); w["cl_max"].setDecimals(2)
+    w["cl_max"].setToolTip("Максимальный коэффициент подъёмной силы; "
+                           "0 — взять из поляры расчётов")
+    w["cl_alpha"] = QDoubleSpinBox(); w["cl_alpha"].setRange(0.5, 10.0)
+    w["cl_alpha"].setValue(0.0); w["cl_alpha"].setDecimals(2)
+    w["cl_alpha"].setToolTip("Наклон C_Lα, 1/рад; 0 — из поляры расчётов")
+    f3.addRow("CL_max:", w["cl_max"])
+    f3.addRow("C_Lα, 1/рад:", w["cl_alpha"])
+    lay.addWidget(gb3)
+
     w["btn_calc"] = QPushButton("Рассчитать прочность")
+    w["btn_vn"] = QPushButton("V-n диаграмма (манёвр + порыв)")
     if on_calc:
         w["btn_calc"].clicked.connect(on_calc)
+    if on_vn:
+        w["btn_vn"].clicked.connect(on_vn)
     lay.addWidget(w["btn_calc"])
+    lay.addWidget(w["btn_vn"])
 
     w["out"] = QTextEdit(); w["out"].setReadOnly(True)
     w["out"].setPlaceholderText(
         "Результат: перерезывающая сила и изгибающий момент в корневом "
         "сечении, нормальные и касательные напряжения, коэффициент запаса "
         "(margin of safety) и вердикт.")
+    lay.addWidget(w["out"], stretch=1)
+    return page, w
+
+
+# ---------------------------------------------------------------------------
+# Массы и балансировка
+# ---------------------------------------------------------------------------
+
+def build_balance_page(on_fill=None, on_add=None, on_remove=None,
+                       on_calc=None) -> tuple:
+    """Страница «Массы и балансировка»: масса/ЦМ, устойчивость, δe."""
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    lay.setContentsMargins(10, 10, 10, 10)
+    w = {}
+
+    gb = QGroupBox("Компоненты (масса и положение ЦМ компонента)")
+    v = QVBoxLayout(gb)
+    w["table"] = QTableWidget(0, 5)
+    w["table"].setHorizontalHeaderLabels(
+        ["Компонент", "Масса, кг", "X, м", "Y, м", "Z, м"])
+    w["table"].horizontalHeader().setStretchLastSection(True)
+    w["table"].setMinimumHeight(180)
+    v.addWidget(w["table"])
+    btns = QHBoxLayout()
+    w["btn_fill"] = QPushButton("Из модели")
+    w["btn_add"] = QPushButton("+ строка")
+    w["btn_remove"] = QPushButton("− строка")
+    if on_fill:
+        w["btn_fill"].clicked.connect(on_fill)
+    if on_add:
+        w["btn_add"].clicked.connect(on_add)
+    if on_remove:
+        w["btn_remove"].clicked.connect(on_remove)
+    for b in (w["btn_fill"], w["btn_add"], w["btn_remove"]):
+        btns.addWidget(b)
+    v.addLayout(btns)
+    lay.addWidget(gb)
+
+    gb2 = QGroupBox("Балансировка")
+    f2 = QFormLayout(gb2)
+    w["cm_de"] = QDoubleSpinBox()
+    w["cm_de"].setRange(-1.0, 1.0)
+    w["cm_de"].setValue(0.015)
+    w["cm_de"].setDecimals(4)
+    w["cm_de"].setSingleStep(0.001)
+    w["cm_de"].setToolTip("Эффективность руля высоты dCm/dδe, 1/град")
+    f2.addRow("dCm/dδe:", w["cm_de"])
+    lay.addWidget(gb2)
+
+    w["btn_calc"] = QPushButton("Рассчитать балансировку")
+    if on_calc:
+        w["btn_calc"].clicked.connect(on_calc)
+    lay.addWidget(w["btn_calc"])
+
+    w["out"] = QTextEdit()
+    w["out"].setReadOnly(True)
+    w["out"].setPlaceholderText(
+        "Отчёт: полная масса, ЦМ (в метрах и долях САХ), нейтральная "
+        "точка по расчётной поляре (нужно ≥2 режима по углу атаки), "
+        "запас продольной устойчивости SM, балансировочный α и "
+        "потребное δe.\n\nКнопка «Из модели» заполняет компоненты "
+        "загруженными телами (габаритный центр — оценка ЦМ детали).")
     lay.addWidget(w["out"], stretch=1)
     return page, w
 
