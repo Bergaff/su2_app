@@ -246,6 +246,8 @@ def build():
         "--hidden-import=license_client",
         "--hidden-import=license_client.license_checker",
         "--hidden-import=app_logging",
+        "--collect-all=docx",
+        "--collect-all=openpyxl",
         # Тяжёлые научные пакеты (не связаны с лицензией) — как было.
         "--hidden-import=pyvista",
         "--hidden-import=vtk",

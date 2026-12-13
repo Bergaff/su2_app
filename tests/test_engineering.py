@@ -1,0 +1,139 @@
+"""Запуск отдельно от qt_stubs: python tests/test_engineering.py."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch, Mock
+from zipfile import ZipFile
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PyQt5.QtWidgets import QApplication, QWidget, QMessageBox
+import ui.main_window as mw
+from ui.engineering import Engineering, HEADERS
+from ui.series import Series, read_plan
+from solver.session import CalculationSession
+from solver.config_builder import _inc_velocity, build_su2_config
+from solver.workers import parse_history
+from postprocessing import engineering as eng, exports
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.rows = [dict(aoa=i, cl=i*.1, cd=.02+i*i*.001, cm=-.01*i,
+                          speed=v, altitude=100, beta=0, error=False, rho=1.2, area=10)
+                     for v in (30, 60) for i in (0, 2, 4)]
+
+    def test_analysis(self):
+        rows = self.rows[:3]
+        p = eng.performance(rows, 500, 10, 1.2, 100000, .8, 5000, 500)
+        self.assertAlmostEqual(p[0]["required"], p[0]["drag"]*p[0]["speed"])
+        self.assertAlmostEqual(p[0]["distance"], 500*p[0]["k"])
+        self.assertAlmostEqual(eng.target_angles(eng.build_polar(rows), .3)[0], 3)
+        self.assertAlmostEqual(eng.gci([1, 8, 64], [16, 4, 1])[0], 2)
+        with self.assertRaises(ValueError):
+            eng.gci([1, 8, 64], [1, 3, 2])
+        with self.assertRaises(ValueError):
+            eng.grid(["1:10000:1", "0", "1", "0"])
+
+    def test_plan_resume(self):
+        plan = eng.grid(["20:60:10", "0:3000:1000", "-4:16:2", "0:10:5"])
+        self.assertEqual(len(plan), 660)
+        session = CalculationSession(str(self.root))
+        session.start_new("series", "RANS", {}, (1, 10, 0, 0, 0), ["airfoil"],
+                          [p["aoa"] for p in plan], plan=plan)
+        session.turb_model = "SST"
+        session.mark_point_processed(0)
+        session.mark_paused()
+        new = CalculationSession(str(self.root))
+        self.assertTrue(new.load())
+        self.assertEqual(new.turb_model, "SST")
+        self.assertEqual(new.next_index, 1)
+        self.assertEqual(len(set(new.case_dirs)), 660)
+        new.select_point(1)
+        cfg = build_su2_config(-4, new.physics, "EULER", new.ref_data)
+        self.assertIn("SIDESLIP_ANGLE= 5.0", cfg)
+        self.assertAlmostEqual(sum(i*i for i in _inc_velocity(20, -4, 5)), 400)
+        csv = self.root/"m.csv"
+        csv.write_text("V;H;A;B\n20;0;-4;5\n")
+        self.assertEqual(read_plan(csv), [plan[1]])
+
+    def test_history(self):
+        (self.root/"history.csv").write_text(
+            "CL,CD,CMy,CMz,CSF,rms[P]\n" + ".2,.05,-.1,.5,.4,-6\n"*20)
+        result = parse_history(self.root)
+        self.assertEqual(result["cm"], -.1)
+        self.assertEqual(result["cmz"], .5)
+        self.assertEqual(result["spread"]["cl"], 0)
+
+    def test_project(self):
+        app = QApplication.instance() or QApplication([])
+        plot = Mock(interactor=QWidget())
+        with patch.object(mw, "QtInteractor", return_value=plot), \
+             patch.object(mw, "_LICENSE_AVAILABLE", False), \
+             patch.object(mw.MainWindow, "_check_pending_session"), \
+             patch.object(mw.MainWindow, "_remember"), \
+             patch.object(mw.QMessageBox, "warning", side_effect=AssertionError), \
+             patch.object(mw.QMessageBox, "question", return_value=QMessageBox.Yes):
+            w = mw.MainWindow()
+            w._restore_rows(self.rows)
+            self.assertEqual(len(w._results_rows()), 3)
+            w.mode_box.setCurrentIndex(1)
+            self.assertEqual(w._active_rows()[0]["speed"], 60)
+            w.table.item(4, 1).setText("0,123")
+            self.assertEqual(w._active_rows()[1]["cl"], .123)
+            w.result_edits.undo()
+            self.assertEqual(w._active_rows()[1]["cl"], .2)
+            w.result_edits.redo()
+            self.assertTrue(w._active_rows()[1]["edited"])
+            w.result_edits.undo()
+            w._store_run("База")
+            path = str(self.root/"project.json")
+            w._write_project(path)
+            self.assertEqual(len(json.loads(Path(path).read_text())["results"]), 6)
+            w._clear_results()
+            w.load_project(path)
+            self.assertEqual(w.all_results, self.rows)
+            self.assertEqual(w._active_rows()[0]["speed"], 60)
+            self.assertEqual(w.run_history[0]["name"], "База")
+            self.assertTrue(Series(w).points)
+            d = Engineering(w)
+            d.other.setCurrentIndex(1)
+            self.assertEqual(d.comparison.rowCount(), 3)
+            self.assertEqual(len(d.flight), 2)
+            exports.document(self.root/"test.pdf", "Пример", d.figure())
+            self.assertTrue((self.root/"test.pdf").read_bytes().startswith(b"%PDF"))
+            w.project_saved = True
+            w.close()
+
+    def test_archive(self):
+        src = self.root/"test.stl"
+        src.write_text("test")
+        data = {"bodies": [{"path": str(src)}]}
+        exports.archive(self.root/"project.zip", data)
+        with ZipFile(self.root/"project.zip") as z:
+            p = json.loads(z.read("project.json"))
+            self.assertEqual(z.read(p["bodies"][0]["path"]), b"test")
+        self.assertEqual(data["bodies"][0]["path"], str(src))
+
+    def test_office(self):
+        try:
+            from openpyxl import load_workbook
+            from docx import Document
+        except ImportError:
+            self.skipTest("Установите openpyxl и python-docx")
+        from matplotlib.figure import Figure
+        exports.document(self.root/"test.docx", "Пример", Figure())
+        self.assertIn("Пример", Document(self.root/"test.docx").paragraphs[-1].text)
+        exports.workbook(self.root/"test.xlsx", self.rows, [], HEADERS)
+        self.assertEqual(load_workbook(self.root/"test.xlsx").active.max_row, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

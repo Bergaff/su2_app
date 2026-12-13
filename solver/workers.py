@@ -13,6 +13,7 @@ CPU-функционала). Использует helper-функции из sol
 """
 
 import os
+import math
 import re
 import sys
 import time
@@ -59,7 +60,7 @@ def mesh_quality_note():
         return (MESH_DIAGNOSIS.get("reason")
                 or "сетка не облегает поверхность тела")
     return None
-from solver.config_builder import write_case_config
+from solver.config_builder import write_case_config, low_mach_incompressible_solver
 # === ПАТЧ: импорт помощников гибридного GPU-режима =====================
 from solver.gpu_launcher import (
     build_hybrid_command,
@@ -389,10 +390,10 @@ def symmetry_scale(case_dir: str) -> float:
 
 
 def parse_history(case_dir: str):
-    """Читает итоговые CL/CD/CMz из history*.csv. Возвращает dict или None."""
+    """Читает итоговые CL/CD/CMy из history*.csv. Возвращает dict или None."""
     try:
         hist = None
-        for name in os.listdir(case_dir):
+        for name in sorted(os.listdir(case_dir), key=lambda n: (n.lower() != "history.csv", n)):
             low = name.lower()
             if low.startswith("history") and low.endswith((".csv", ".dat")):
                 hist = os.path.join(case_dir, name)
@@ -418,7 +419,7 @@ def parse_history(case_dir: str):
 
         icl = col("cl")
         icd = col("cd")
-        icm = col("cmz", "cm", "cmy")
+        icm = col("cmy", "cm", "cmz")
         # Сжимаемый решатель пишет rms[Rho]; несжимаемый (INC_*) не имеет
         # уравнения плотности — его колонки rms[P], rms[Ux], rms[Uy],
         # rms[Uz]. Без колонок INC прогон INC_EULER сходился до -8 по
@@ -447,7 +448,7 @@ def parse_history(case_dir: str):
                 break
             except ValueError:
                 continue
-        if out["cl"] is None or out["cd"] is None:
+        else:
             return None
         # Расчёт по половине модели даёт половину сил при полном REF_AREA.
         _k = symmetry_scale(case_dir)
@@ -458,6 +459,44 @@ def parse_history(case_dir: str):
             out["half_model"] = True
         else:
             out["half_model"] = False
+        if not all(math.isfinite(out[k]) for k in ("cl", "cd", "cm")):
+            return None
+        if out["rms"] is not None and not math.isfinite(out["rms"]):
+            return None
+        if not out["half_model"]:
+            for key in ("cmx", "cmz", "csf"):
+                j = col(key)
+                if j is not None and j < len(parts):
+                    try:
+                        val = float(parts[j])
+                        if math.isfinite(val):
+                            out[key] = val
+                    except ValueError:
+                        pass
+        # Ограничиваем размер истории в JSON независимо от лимита итераций.
+        trace = []
+        stride = max(1, math.ceil(len(data)/100))
+        for index in sorted(set(range(0, len(data), stride)) | {len(data)-1}):
+            parts = [p.strip().strip('"') for p in data[index].split(",")]
+            try:
+                sample = [index+1, _k*float(parts[icl]), _k*float(parts[icd]),
+                          _k*float(parts[icm]) if icm is not None else None,
+                          float(parts[irms]) if irms is not None else None]
+                if all(v is None or math.isfinite(v) for v in sample):
+                    trace.append(sample)
+            except (ValueError, IndexError):
+                continue
+        out["trace"] = trace
+        out["spread"] = {}
+        for key, j in (("cl", icl), ("cd", icd), ("cm", icm)):
+            if j is None or len(data) < 20:
+                continue
+            try:
+                vals = [float(line.split(",")[j].strip().strip('"')) for line in data[-20:]]
+                if all(map(math.isfinite, vals)):
+                    out["spread"][key] = _k*(max(vals)-min(vals))
+            except (ValueError, IndexError):
+                continue
         return out
     except Exception:
         return None
@@ -568,13 +607,14 @@ class SU2Worker:
                     env_overlay.setdefault("ACC_DEVICE_TYPE", "AMD")
                 return [exe, cfg_path_rel], env_overlay, "omp-offload-single"
 
-        # === СТАРОЕ ПОВЕДЕНИЕ (compute_device='cpu' / fallback) ==========
-        use_mpi = self.cpu_cores > 1 and shutil.which(config.mpiexec) is not None \
-            if hasattr(config, "mpiexec") else self.cpu_cores > 1
-        if use_mpi:
-            mpiexec_exe = config.mpiexec if hasattr(config, "mpiexec") else "mpiexec"
-            return [mpiexec_exe, "-n", str(self.cpu_cores), exe, cfg_path_rel], {}, "cpu"
-        return [exe, cfg_path_rel], {}, "cpu"
+        # Наличие mpiexec не означает, что SU2 собран с MPI.
+        parallel = config.data.get("parallel", "omp")
+        if self.cpu_cores > 1 and parallel == "mpi" and shutil.which(config.mpiexec):
+            return [config.mpiexec, "-n", str(self.cpu_cores), exe, cfg_path_rel], {"OMP_NUM_THREADS": "1"}, "cpu"
+        if self.cpu_cores > 1 and parallel == "omp":
+            n = str(self.cpu_cores)
+            return [exe, "-t", n, cfg_path_rel], {"OMP_NUM_THREADS": n}, "cpu"
+        return [exe, cfg_path_rel], {"OMP_NUM_THREADS": "1"}, "cpu"
 
     # ------------------------------------------------------------------
     def run(self, aoa: float):
@@ -855,7 +895,7 @@ class SU2Worker:
                     f"Хвост лога:\n{self._tail_text()}")
 
         res = self._result(aoa, True, rms=hist.get("rms"))
-        res.update({"cl": hist["cl"], "cd": hist["cd"], "cm": hist["cm"]})
+        res.update(hist)
         if hist.get("half_model"):
             res["half_model"] = True
             self.log_cb(
@@ -1111,6 +1151,9 @@ class SessionRunner(QThread):
                     self.paused_signal.emit()
                 return
             aoa = sess.aoa_list[idx]
+            if getattr(sess, "plan", None):
+                sess.select_point(idx)
+                self.log_signal.emit(f"Режим {idx+1}/{total}: {sess.plan[idx]}")
             sess.current_index = idx
             sess.save()
             case_dir = sess.case_dir_for(idx)
@@ -1197,9 +1240,14 @@ class SessionRunner(QThread):
                     self.paused_signal.emit()
                 return
 
-            sess.mark_point_processed(idx)
+            for key in ("speed", "altitude", "beta", "rho", "mach"):
+                res[key] = sess.physics.get(key, 0.0)
+            effective = (low_mach_incompressible_solver(sess.solver, res["mach"])
+                         if sess.use_incompressible_at_low_mach else sess.solver)
+            res.update(area=sess.ref_data[1], solver=effective, nodes=sess.n_points,
+                       mesh_quality=getattr(sess, "mesh_quality", None))
             sess.results.append(res)
-            sess.save()
+            sess.mark_point_processed(idx)
             if res.get("error") and "Не найден SU2_CFD" in res.get("error_msg", ""):
                 self.result_ready.emit(res)
                 self.log_signal.emit("Серия прервана: нет исполняемого SU2.")

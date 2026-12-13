@@ -128,6 +128,14 @@ for rel, class_names in TARGETS:
         if isinstance(node, ast.ClassDef):
             by_name.setdefault(node.name, collect(node))
 
+    if "MainWindow" in by_name:
+        with open(os.path.join(ROOT, "ui", "results.py"), encoding="utf-8") as source:
+            for node in ast.parse(source.read()).body:
+                if isinstance(node, ast.ClassDef) and node.name == "ResultsMixin":
+                    by_name[node.name] = collect(node)
+                    if node.name in by_name["MainWindow"][3]:
+                        by_name["MainWindow"][1].update(by_name[node.name][1])
+
     for cname in class_names:
         if cname not in by_name:
             print("ПОТЕНЦИАЛЬНО ОТСУТСТВУЮЩИЙ КЛАСС: %s в %s" % (cname, rel))

@@ -51,6 +51,7 @@ from pyvistaqt import QtInteractor
 # локально внутри __init__ и был доступен только там; export_config_preset и
 # apply_imported_preset (другие методы) не могли его найти — apply_imported_preset
 # падал с NameError вне try/except. Перенесён на уровень модуля.
+from ui.results import ResultsMixin
 from ui.analysis_pages import preset_table_params
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -244,9 +245,18 @@ class SU2InstallWorker(QThread):
         try:
             import urllib.request
             import zipfile
-            url = "https://github.com/su2code/SU2/releases/download/v7.5.1/SU2-v7.5.1-win64.zip"
+            import hashlib
+            import platform
+            if sys.platform not in ("win32", "linux") or platform.machine().lower() not in ("amd64", "x86_64"):
+                raise RuntimeError("Укажите сборку SU2 для вашей платформы вручную.")
+            windows = sys.platform == "win32"
+            system = "win64" if windows else "linux64"
+            digest = ("4bc28b656def415b4d22c8274af2473dd719aa5ebfa6bc1c95c08b1bac26508c" if windows else
+                      "b306dcb7e76caec54e376542916aae14a32abd6c2f6fa8b871ec10ffe80b41ac")
+            url = ("https://github.com/su2code/SU2/releases/download/v8.6.0/"
+                   f"SU2_v8.6.0_{system}-omp.zip")
             zip_path = os.path.join(self.install_dir, "su2_temp.zip")
-            self.progress_signal.emit(5, "Скачивание SU2 v7.5.1...")
+            self.progress_signal.emit(5, "Скачивание SU2 v8.6.0 OpenMP...")
 
             def report_hook(block_num, block_size, total_size):
                 if total_size > 0:
@@ -254,6 +264,9 @@ class SU2InstallWorker(QThread):
                     self.progress_signal.emit(percent, f"Скачивание SU2: {percent - 5}%")
 
             urllib.request.urlretrieve(url, zip_path, reporthook=report_hook)
+            with open(zip_path, "rb") as source:
+                if hashlib.sha256(source.read()).hexdigest() != digest:
+                    raise RuntimeError("Контрольная сумма архива SU2 не совпадает.")
             self.progress_signal.emit(85, "Распаковка архива...")
             with zipfile.ZipFile(zip_path, 'r') as zip_ref:
                 zip_ref.extractall(self.install_dir)
@@ -262,15 +275,10 @@ class SU2InstallWorker(QThread):
             except Exception:
                 pass
             self.progress_signal.emit(95, "Поиск исполняемого файла...")
-            su2_cfd_path = None
-            for root, dirs, files in os.walk(self.install_dir):
-                for f in files:
-                    if f.lower() in ("su2_cfd.exe", "su2_cfd"):
-                        su2_cfd_path = os.path.abspath(os.path.join(root, f))
-                        break
-                if su2_cfd_path:
-                    break
-            if su2_cfd_path:
+            su2_cfd_path = os.path.join(self.install_dir, "bin", "SU2_CFD.exe" if windows else "SU2_CFD")
+            if os.path.isfile(su2_cfd_path):
+                if not windows:
+                    os.chmod(su2_cfd_path, 0o755)
                 self.finished_signal.emit(True, su2_cfd_path)
             else:
                 self.finished_signal.emit(False, "Не удалось найти SU2_CFD в распакованной папке.")
@@ -494,7 +502,7 @@ class _ButtonTextFitFilter(QObject):
             btn.setProperty("_fit_cur_px", size)
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, ResultsMixin):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("AeroOpt v4.0")
@@ -661,12 +669,16 @@ class MainWindow(QMainWindow):
         save_as_action = file_menu.addAction("Сохранить как...")
         save_as_action.setShortcut("Ctrl+Shift+S")
         save_as_action.triggered.connect(self.save_project_as)
+        self.run_history = []
+        self._recent = file_menu.addMenu("Недавние проекты")
+        self._setup_results(menu_bar, file_menu)
         file_menu.addSeparator()
         reset_action = file_menu.addAction("Сбросить интерфейс")
         reset_action.triggered.connect(self.reset_interface)
 
         # === T6: меню «Лицензия» ========================================
         license_menu = menu_bar.addMenu("Лицензия")
+        license_menu.addAction("Тарифы AeroOpt…", self._pricing)
         act_activate = license_menu.addAction("Активировать ключ...")
         act_activate.triggered.connect(self._show_activate_dialog)
         act_status = license_menu.addAction("Статус лицензии")
@@ -1464,6 +1476,11 @@ class MainWindow(QMainWindow):
         self.txt_su2_path.setToolTip("Полный путь к исполняемому файлу SU2_CFD.exe")
         su2_lay.addWidget(QLabel("Путь к SU2_CFD.exe:"))
         su2_lay.addWidget(self.txt_su2_path)
+        self.parallel = QComboBox()
+        self.parallel.addItems(["OpenMP · одна копия SU2", "MPI · только сборка MPI", "Один процесс"])
+        self.parallel.setCurrentIndex({"mpi": 1, "serial": 2}.get(config.data.get("parallel"), 0))
+        self.parallel.currentIndexChanged.connect(self._set_parallel)
+        su2_lay.addWidget(self.parallel)
         su2_btn_lay = QHBoxLayout()
         btn_browse_su2 = QPushButton("Обзор...")
         btn_browse_su2.clicked.connect(self.browse_su2_exe)
@@ -1513,9 +1530,8 @@ class MainWindow(QMainWindow):
         cores_info_text = (
             f"Физических ядер CPU: {self._cpu_cores_max} "
             f"(логических: {self._cpu_cores_logical}). "
-            f"SU2 использует mpiexec — безопасно до {self._cpu_cores_mpi_max}. "
-            f"Ползунок задаёт процент использования физических ядер. "
-            f"Само число MPI-процессов считается автоматически."
+            "Ползунок задаёт число потоков OpenMP или процессов MPI "
+            "в зависимости от выбранной сборки SU2."
         )
 
         self.slider_cpu_load = QSlider(Qt.Horizontal)
@@ -1779,7 +1795,32 @@ class MainWindow(QMainWindow):
         self.btn_show_flow.setEnabled(False)
         v_lay.addRow("Карта поля:", self.combo_scalar)
         v_lay.addRow(self.chk_show_volume)
+        self.field_mode = QComboBox()
+        self.field_mode.addItems(["Поверхность", "Сечение", "Линии тока",
+                                  "Обратное течение", "Вихри Q > 0"])
+        self.field_axis = QComboBox()
+        self.field_axis.addItems(["y", "x", "z"])
+        self.field_position = QDoubleSpinBox()
+        self.field_position.setDecimals(5)
+        self.field_position.setRange(-1e6, 1e6)
+        self.field_position.setSuffix(" м")
+        self.probe = QCheckBox("Измерять в ближайшем узле по щелчку")
+        self.probe_info = QLabel()
+        self.probe_info.setWordWrap(True)
+        self.probe_mesh = None
+        v_lay.addRow("Вид:", self.field_mode)
+        v_lay.addRow("Нормаль сечения:", self.field_axis)
+        v_lay.addRow("Координата:", self.field_position)
         v_lay.addRow(self.chk_show_arrows)
+        v_lay.addRow(self.probe)
+        v_lay.addRow(self.probe_info)
+        for title, action in (("Применить вид", self.render_flow_scene),
+                              ("Cp(x/c) при заданном Y", self._plot_chord),
+                              ("Открыть файл поверхности…", self._open_surface),
+                              ("Сохранить вид PNG…", self._save_scene)):
+            button = QPushButton(title)
+            button.clicked.connect(action)
+            v_lay.addRow(button)
         v_lay.addRow(self.btn_show_flow)
         lay_viz.addWidget(vg)
         self.settings_stack.addWidget(self.page_flow_viz)
@@ -1918,6 +1959,14 @@ class MainWindow(QMainWindow):
         res_lay_in.setContentsMargins(3, 3, 3, 3)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["AoA", "Cl", "Cd", "Cm", "K", "Статус"])
+        from PyQt5.QtWidgets import QUndoStack
+        self.result_edits = QUndoStack(self)
+        self.table.cellChanged.connect(self._edit_result)
+        for action, keys in ((self.result_edits.createUndoAction(self), "Ctrl+Z"),
+                             (self.result_edits.createRedoAction(self), "Ctrl+Y")):
+            action.setShortcut(keys)
+            action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+            self.table.addAction(action)
         res_lay_in.addWidget(self.table)
         _res_btns = QHBoxLayout()
         self.btn_copy_csv = QPushButton("Скопировать CSV")
@@ -1933,7 +1982,15 @@ class MainWindow(QMainWindow):
         self.btn_save_csv.clicked.connect(self.save_polar_csv)
         self.btn_save_csv.setEnabled(False)
         _res_btns.addWidget(self.btn_save_csv)
-        _res_btns.addStretch(1)
+        self.mode_box = QComboBox()
+        self._mode_keys = set()
+        self.mode_box.setToolTip("Выбор режима для поляры, анализа и отчёта")
+        self.mode_box.currentIndexChanged.connect(self._change_mode)
+        _res_btns.addWidget(self.mode_box, 1)
+        for title, action in (("Анализ…", self._engineering), ("Вариант…", self._snapshot)):
+            button = QPushButton(title)
+            button.clicked.connect(action)
+            _res_btns.addWidget(button)
         res_lay_in.addLayout(_res_btns)
         self.bottom_tabs.addTab(tab_results_inner, "Таблица результатов (Results)")
         self.plot_canvas = AeroPlotCanvas(self, width=5, height=3)
@@ -1973,6 +2030,9 @@ class MainWindow(QMainWindow):
             self._nav_filter = None
 
         self.project_saved = True
+        self.backup_timer = QTimer(self)
+        self.backup_timer.timeout.connect(self._autosave)
+        self.backup_timer.start(120000)
         self.mem_timer = QTimer(self)
         self.mem_timer.timeout.connect(self.update_system_status)
         self.mem_timer.start(2000)
@@ -2864,6 +2924,15 @@ class MainWindow(QMainWindow):
         if path:
             self.txt_su2_path.setText(path)
 
+    def _pricing(self):
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl("https://aeroopt-site.pages.dev/#pricing"))
+
+    def _set_parallel(self, index):
+        config.data["parallel"] = ("omp", "mpi", "serial")[index]
+        config.save()
+
     def save_su2_path(self):
         config.su2_exe = self.txt_su2_path.text().strip()
         config.save()
@@ -2882,12 +2951,9 @@ class MainWindow(QMainWindow):
         self.lbl_su2_status.setText("Статус: проверка...")
         QApplication.processEvents()
         try:
-            startup_time = time.time()
-            subprocess.run([path], capture_output=True, timeout=25,
-                           **hidden_subprocess_kwargs())
-            ok = True
-        except subprocess.TimeoutExpired:
-            ok = True
+            check = subprocess.run([path, "--help"], capture_output=True, timeout=25,
+                                   **hidden_subprocess_kwargs())
+            ok = check.returncode == 0 and b"SU2" in check.stdout + check.stderr
         except Exception:
             ok = False
         QApplication.restoreOverrideCursor()
@@ -2899,7 +2965,7 @@ class MainWindow(QMainWindow):
             self.lbl_su2_status.setStyleSheet("color: #9B2C2C; font-weight: bold;")
 
     def install_su2_automatically(self):
-        install_dir = os.path.join(os.path.expanduser("~"), ".aeroopt", "SU2")
+        install_dir = os.path.join(os.path.expanduser("~"), ".aeroopt", "SU2", "8.6.0-omp")
         os.makedirs(install_dir, exist_ok=True)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.progress.setVisible(True)
@@ -2921,6 +2987,7 @@ class MainWindow(QMainWindow):
             self._install_worker.deleteLater()
             self._install_worker = None
         if ok:
+            self.parallel.setCurrentIndex(0)
             self.txt_su2_path.setText(path_or_msg)
             config.su2_exe = path_or_msg
             config.save()
@@ -3058,6 +3125,7 @@ class MainWindow(QMainWindow):
             return
         self._project_path = path
         self.project_saved = True
+        self._remember(path)
         self.log_text.append(f"Проект сохранён: {path}")
 
     def _project_data(self):
@@ -3074,7 +3142,8 @@ class MainWindow(QMainWindow):
                     pass
         data = {
             "bodies": [
-                {"name": b["name"], "path": b["path"], "role": b["role"],
+                {"name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
+                 "role": b["role"],
                  "visible": b.get("visible", True)}
                 for b in self.bodies
             ],
@@ -3126,6 +3195,9 @@ class MainWindow(QMainWindow):
                 "dist": self.st_w["dist"].currentText(),
             } if getattr(self, "st_w", None) else {},
             "report_params": self._report_params(),
+            "results": self.all_results,
+            "run_history": self.run_history,
+            "selected_mode": self.mode_box.currentIndex(),
             "aeroelastic_params": {
                 "mass_wing": self.ae_w["mass_wing"].value(),
                 "x_ea_ratio": self.ae_w["x_ea_ratio"].value(),
@@ -3152,12 +3224,12 @@ class MainWindow(QMainWindow):
         for key, default in (("weight", 1200.0), ("rho", 1.225), ("s_ref", 12.0), ("mach", 0.15)):
             self.sp_w[key].setValue(float(params.get(key, default)))
 
-    def load_project(self):
+    def load_project(self, path=None, recovery=False):
         if self.session_runner and self.session_runner.isRunning():
             QMessageBox.warning(self, "Открыть проект", "Дождитесь окончания расчёта.")
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Открыть проект", "",
-                                              "JSON (*.json)")
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Открыть проект", "", "JSON (*.json)")
         if not path:
             return
         try:
@@ -3165,7 +3237,16 @@ class MainWindow(QMainWindow):
                 data = json.load(f)
             if not isinstance(data, dict) or not isinstance(data.get("bodies"), list):
                 raise ValueError("Файл не содержит проекта AeroOpt.")
-        except (OSError, ValueError) as exc:
+            for item in data["bodies"]:
+                if item.get("path") and not os.path.isabs(item["path"]):
+                    item["path"] = os.path.abspath(os.path.join(os.path.dirname(path), item["path"]))
+            for run in data.get("run_history", []) + [{"rows": data.get("results", [])}]:
+                for row in run["rows"]:
+                    for k in ("aoa", "cl", "cd", "cm"):
+                        if not math.isfinite(float(row[k])):
+                            raise ValueError("Нечисловые данные в результатах")
+                        row[k] = float(row[k])
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             QMessageBox.warning(self, "Не удалось открыть проект", str(exc))
             return
         if self.all_results and QMessageBox.question(
@@ -3188,9 +3269,11 @@ class MainWindow(QMainWindow):
                                 "Часть геометрии недоступна. При сохранении "
                                 "выберите новый файл, чтобы сохранить оригинал.")
             return
-        self._project_path = path
+        self._project_path = None if recovery else path
+        if not recovery:
+            self._remember(path)
         self.log_text.append(f"Проект загружен: {path}")
-        self.project_saved = True
+        self.project_saved = not recovery
 
     def _apply_project(self, data):
         self.plotter.clear()
@@ -3429,11 +3512,26 @@ class MainWindow(QMainWindow):
             pass
         self.update_bodies_table()
         # камеру НЕ сбрасываем — оставляем как было до загрузки
+        self.session = None
+        self.run_history = data.get("run_history", [])
+        self._restore_rows(data.get("results", []))
+        index = data.get("selected_mode", 0)
+        if 0 <= index < self.mode_box.count():
+            self.mode_box.setCurrentIndex(index)
         self._restore_report_params(data.get("report_params") or {})
-        self._clear_results()
         self._last_balance_mass = 0.0
+        self.invalidate_mesh("загружен проект")
 
     def _clear_results(self):
+        self.mode_box.blockSignals(True)
+        self.mode_box.clear()
+        self._mode_keys.clear()
+        self.mode_box.blockSignals(False)
+        self.btn_show_flow.setEnabled(False)
+        self.current_surface_mesh = self.current_volume_mesh = self.probe_mesh = None
+        self.latest_case_dir = None
+        self.probe_info.clear()
+        self.result_edits.clear()
         self.table.setRowCount(0)
         self.all_results = []
         self.plot_canvas.update_plots([])
@@ -3472,6 +3570,10 @@ class MainWindow(QMainWindow):
 
     def on_3d_pick(self, point):
         if point is None:
+            return
+        if self.probe.isChecked() and self.probe_mesh is not None:
+            from postprocessing.fields import near
+            self.probe_info.setText(near(self.probe_mesh, point))
             return
         min_dist = float('inf')
         closest_idx = -1
@@ -4886,6 +4988,7 @@ class MainWindow(QMainWindow):
             # Сообщаем пользователю о проблеме с сеткой
             self.log_text.append("Внимание:сетка не облегает тела. Результаты могут быть неточными.")
             self.mesh_ready = False
+            return False
         self.log_text.append(f"Готово: Проверка сетки: {msg}")
         return True
 
@@ -4971,6 +5074,8 @@ class MainWindow(QMainWindow):
                 symmetry_planes=sym_planes_for_mesh,
             )
         except TypeError:
+            if plan:
+                raise
             # Старая сигнатура MeshWorker без новых параметров
             try:
                 self._mesh_worker = MeshWorker(
@@ -5290,7 +5395,16 @@ class MainWindow(QMainWindow):
     # =============================================================
     # РАСЧЁТ
     # =============================================================
-    def start_calculation(self):
+    def start_calculation(self, checked=False, plan=None):
+        if self.session_runner and self.session_runner.isRunning():
+            QMessageBox.information(self, "Расчёт", "Уже запущена серия.")
+            return
+        if plan and any(point["beta"] for point in plan):
+            from solver.config_builder import _mesh_has_marker
+            if self.get_symmetry_planes() or (os.path.isfile(MESH_FILE) and any(
+                    _mesh_has_marker(MESH_FILE, "symmetry_"+axis) for axis in ("xy", "xz", "yz", "plane"))):
+                QMessageBox.warning(self, "Скольжение", "Постройте полную сетку без симметрии.")
+                return
         # === T6: проверка лицензии перед расчётом ======================
         if self._license is not None:
             allowed, reason = self._license.is_calculation_allowed()
@@ -5303,8 +5417,8 @@ class MainWindow(QMainWindow):
                     f"<b>Расчёт заблокирован</b><br><br>"
                     f"{reason}<br><br>"
                     'Купить лицензию: '
-                    '<a href="https://bergaff.github.io/aeroopt-site/">'
-                    'aeroopt.app</a><br><br>'
+                    '<a href="https://aeroopt-site.pages.dev/#pricing">'
+                    'Тарифы AeroOpt</a><br><br>'
                     "Введите ключ через меню <b>Лицензия → Активировать</b>."
                 )
                 msg_box.exec_()
@@ -5384,7 +5498,10 @@ class MainWindow(QMainWindow):
         solver = self.get_solver()
         ref_data = self.calculate_reference_data()
         active_markers = [b["role"] for b in self.bodies if b.get("visible", True)]
-        if self.rb_sweep.isChecked():
+        if plan:
+            aoa_list = [point["aoa"] for point in plan]
+            mode = "series"
+        elif self.rb_sweep.isChecked():
             a0, a1 = self.input_aoa_start.value(), self.input_aoa_end.value()
             st = self.input_aoa_step.value() or 1.0
             aoa_list = []
@@ -5396,6 +5513,10 @@ class MainWindow(QMainWindow):
         else:
             aoa_list = [self.input_aoa.value()]
             mode = "single"
+        if not aoa_list:
+            QMessageBox.warning(self, "Углы атаки", "Проверьте начало и конец диапазона.")
+            return
+        self._store_run()
         self._clear_results()
         self.session = CalculationSession(WORK_DIR_BASE)
         # Запоминаем качество сетки — это влияет на INNER_ITER в config.cfg
@@ -5435,6 +5556,7 @@ class MainWindow(QMainWindow):
             import inspect
             sig = inspect.signature(self.session.start_new)
             for key, value in [
+                ("plan", plan),
                 ("compute_device", compute_device_now),
                 ("gpu_percent", gpu_percent_now),
                 ("use_symmetry", use_symmetry_now),
@@ -5453,6 +5575,8 @@ class MainWindow(QMainWindow):
             self.session.start_new(mode, solver, physics, ref_data,
                                    active_markers, aoa_list, **start_new_kwargs)
         except TypeError:
+            if plan:
+                raise
             # Старая сигнатура: без **kwargs — вызываем как раньше
             self.session.start_new(mode, solver, physics, ref_data,
                                    active_markers, aoa_list,
@@ -5508,6 +5632,11 @@ class MainWindow(QMainWindow):
         return "cancel"
 
     def _launch_session_runner(self):
+        if self.session.results or self.all_results:
+            if self.session.results != self.all_results:
+                self._store_run()
+            self._restore_rows(self.session.results)
+        self.session.save()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.calc_start_time = time.time()
         self._eta_ema = None
@@ -5624,6 +5753,8 @@ class MainWindow(QMainWindow):
         self.btn_save_csv.setEnabled(True)
         self.btn_copy_csv.setEnabled(True)
         self.btn_show_flow.setEnabled(True)
+        QApplication.alert(self)
+        self._autosave()
         n_ok = sum(1 for r in self.all_results if not r.get("error"))
         n_fail = len(self.all_results) - n_ok
         # Длительность всей сессии — от start_calculation до finished_all.
@@ -5692,10 +5823,10 @@ class MainWindow(QMainWindow):
     # =============================================================
     # РЕЗУЛЬТАТЫ
     # =============================================================
-    def add_result(self, res):
+    def add_result(self, res, restoring=False):
         if res.get("stopped"):
             return
-        self.all_results.append(res)
+        self.all_results.append(dict(res))
         # Оценка времени до конца серии: среднее на точку × оставшиеся
         try:
             t0 = getattr(self, "calc_start_time", None)
@@ -5718,12 +5849,16 @@ class MainWindow(QMainWindow):
         k = cl / cd if cd > 0 else 0
         is_err = res.get('error', True)
         status_text = "OK" if not is_err else res.get("error_msg", "Ошибка расчета")
+        if res.get("edited") and not is_err:
+            status_text = "Вручную"
         values = [str(res.get('aoa', 0)), f"{cl:.4f}", f"{cd:.5f}",
                   f"{cm:.4f}", f"{k:.2f}", status_text]
         for i, v in enumerate(values):
             item = QTableWidgetItem(v)
             if i < 4:
                 item.setData(Qt.UserRole, (v, res.get(("aoa", "cl", "cd", "cm")[i])))
+            if i >= 4 or is_err:
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
             if i == 5:
                 item.setData(Qt.UserRole, not is_err and res.get("converged") is not False)
                 item.setBackground(QColor(255, 200, 200) if is_err
@@ -5731,8 +5866,16 @@ class MainWindow(QMainWindow):
                 if is_err:
                     item.setToolTip(res.get("error_msg", ""))
             self.table.setItem(row, i, item)
-        self.plot_canvas.update_plots(self.all_results)
+        self._register_mode(res)
+        if not restoring and row == 0 and "mode_box" in vars(self):
+            self._change_mode()
+        if restoring:
+            return
+        self.plot_canvas.update_plots(self._active_rows())
         self.project_saved = False
+        if is_err and getattr(self, "session", None) and self.session.mode == "series":
+            self.log_text.append(f"Ошибка точки {res['aoa']}°: {status_text}")
+            return
         if is_err:
             msg = (f"Ошибка при расчете точки AoA = {res.get('aoa', 0)}°.\n\n"
                    f"Причина: {status_text}\n\n"
@@ -5758,8 +5901,8 @@ class MainWindow(QMainWindow):
                     f"<b>Оптимизация заблокирована</b><br><br>"
                     f"{reason}<br><br>"
                     'Купить лицензию: '
-                    '<a href="https://bergaff.github.io/aeroopt-site/">'
-                    'aeroopt.app</a><br><br>'
+                    '<a href="https://aeroopt-site.pages.dev/#pricing">'
+                    'Тарифы AeroOpt</a><br><br>'
                     "Введите ключ через меню <b>Лицензия → Активировать</b>."
                 )
                 msg_box.exec_()
@@ -6316,8 +6459,8 @@ class MainWindow(QMainWindow):
         w = csv.DictWriter(buf, fieldnames=["AoA", "Cl", "Cd", "Cm", "L/D"],
                            lineterminator=lineterminator)
         w.writeheader()
-        for r in self.all_results:
-            if not r.get('error', True):
+        for r in self._active_rows():
+            if not r.get('error', True) and r.get("converged") is not False:
                 cl, cd = r.get('cl', 0), r.get('cd', 0)
                 w.writerow({"AoA": r.get('aoa', 0), "Cl": cl, "Cd": cd,
                             "Cm": r.get('cm', 0),
@@ -6383,6 +6526,24 @@ class MainWindow(QMainWindow):
             candidate_dirs.append(latest_subdir)
         candidate_dirs.append(latest_top)
 
+        if self.session and self.session.results != self.all_results:
+            QMessageBox.information(self, "Поля", "Серия отличается от исходной. Откройте файл поверхности вручную.")
+            return
+        if self.session and self.session.results == self.all_results:
+            choices = [(idx, row) for idx, row in enumerate(self.all_results)
+                       if not self.table.isRowHidden(idx) and not row.get("error")]
+            if not choices:
+                self.log_text.append("Нет успешных точек в выбранном режиме.")
+                return
+            idx = choices[0][0]
+            if len(choices) > 1:
+                names = [f"{i+1} · α={r['aoa']}°" for i, r in choices]
+                name, ok = QInputDialog.getItem(self, "Поля SU2", "Точка", names, 0, False)
+                if not ok:
+                    return
+                idx = choices[names.index(name)][0]
+            candidate_dirs = [self.session.case_dir_for(idx)]
+            latest_top = candidate_dirs[0]
         surface_file = None
         for d in candidate_dirs:
             for fname in ("surface_flow.vtu", "surface_flow.vtu.vtu",
@@ -6423,9 +6584,44 @@ class MainWindow(QMainWindow):
                 "        (должен — мы это добавили в обоих шаблонах)."
             )
             return
+        self._load_surface(surface_file)
+
+    def _open_surface(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Поверхность SU2", "", "VTK (*.vtu *.vtk *.vtp)")
+        if path:
+            self._load_surface(path)
+
+    def _save_scene(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Вид 3D", "view.png", "PNG (*.png)")
+        if path:
+            try:
+                self.plotter.screenshot(path)
+            except Exception as exc:
+                QMessageBox.warning(self, "Снимок", str(exc))
+
+    def _plot_chord(self):
+        from postprocessing.fields import chord
+        if self.current_surface_mesh is None:
+            QMessageBox.information(self, "Cp", "Откройте поверхность SU2.")
+            return
+        y = self.field_position.value()
+        try:
+            x, cp = chord(self.current_surface_mesh, y)
+            ax = self.plot_canvas.axes1
+            ax.clear()
+            ax.scatter(x, cp, s=6)
+            ax.set(xlabel="x/c", ylabel="Cp", title=f"Сечение всей поверхности Y={y:g} м")
+            ax.invert_yaxis()
+            self.plot_canvas.draw()
+            self.bottom_tabs.setCurrentWidget(self.plot_canvas)
+        except Exception as exc:
+            QMessageBox.warning(self, "Cp", str(exc))
+
+    def _load_surface(self, surface_file):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             mesh = pv.read(surface_file)
+            self.latest_case_dir = os.path.dirname(surface_file)
             self.current_surface_mesh = mesh
             self.current_volume_mesh = None
             self._flow_scene_ready = False
@@ -6445,7 +6641,7 @@ class MainWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
 
     def render_flow_scene(self, *args):
-        if not self.current_surface_mesh:
+        if self.current_surface_mesh is None:
             return
         # Переключение карты поля перерисовывает сцену целиком, а clear()
         # убирает все актёры — вместе с этим уезжает и вид. Пользователь
@@ -6463,21 +6659,49 @@ class MainWindow(QMainWindow):
             if b.get("visible", True):
                 self.plotter.add_mesh(b["mesh"], color=b.get("color", (0.5, 0.5, 0.5)),
                                       opacity=0.7, show_edges=True)
-        if self.chk_show_volume.isChecked() and self.latest_case_dir:
-            if not self.current_volume_mesh:
+        from postprocessing.fields import arrows, velocity_scene
+        mode = self.field_mode.currentText()
+        if (self.chk_show_volume.isChecked() or mode != "Поверхность") and self.latest_case_dir:
+            if self.current_volume_mesh is None:
                 # SU2 7.x: при VOLUME_FILENAME= flow пишет flow.vtu;
                 # при VOLUME_FILENAME= flow.vtu пишет flow.vtu.vtu.
                 # Поддерживаем оба варианта для совместимости.
                 for vf in ("vol_solution.vtu", "flow.vtu", "flow.vtu.vtu"):
                     vp = os.path.join(self.latest_case_dir, vf)
                     if os.path.exists(vp):
-                        self.current_volume_mesh = pv.read(vp)
+                        try:
+                            self.current_volume_mesh = pv.read(vp)
+                        except Exception as exc:
+                            self.probe_info.setText(str(exc))
+                            return
                         break
-            if self.current_volume_mesh:
+            if self.chk_show_volume.isChecked() and self.current_volume_mesh is not None:
                 self.plotter.add_mesh(self.current_volume_mesh, color="lightgray",
                                       opacity=0.05, style="wireframe")
-        surface = self.current_surface_mesh.copy()
+        surface = self.current_surface_mesh
         field = self.combo_scalar.currentText()
+        self.probe_info.clear()
+        try:
+            if mode != "Поверхность":
+                if self.current_volume_mesh is None:
+                    raise ValueError("Откройте поверхность рядом с файлом flow.vtu")
+                surface = velocity_scene(self.current_volume_mesh, surface, mode,
+                                         self.field_axis.currentText(), self.field_position.value())
+                if not surface.n_points:
+                    raise ValueError("Нет данных для выбранного вида")
+                if mode == "Вихри Q > 0":
+                    field = "Q-criterion"
+                if mode == "Обратное течение":
+                    field = "Ux"
+                if mode == "Линии тока":
+                    field = "Velocity"
+                    self.plotter.add_mesh(self.current_surface_mesh, color="silver", opacity=.6)
+            if self.chk_show_arrows.isChecked():
+                self.plotter.add_mesh(arrows(surface), color="navy", show_scalar_bar=False)
+        except Exception as exc:
+            self.probe_info.setText(str(exc))
+            surface = self.current_surface_mesh
+        self.probe_mesh = surface
         if field and field in surface.array_names:
             if field in surface.point_data:
                 arr = np.asarray(surface.point_data[field])
@@ -6489,6 +6713,7 @@ class MainWindow(QMainWindow):
             valid_data = False
             if arr.size > 0:
                 if arr.ndim == 2 and arr.shape[1] == 3:
+                    surface = surface.copy(deep=False)
                     mag = np.linalg.norm(arr, axis=1)
                     scalar_name = f"{field}_mag"
                     if field in surface.point_data:
@@ -7407,7 +7632,7 @@ class MainWindow(QMainWindow):
             mac = max(float(ref[0]), 1e-9)
             x_le_mac = float(ref[2]) - 0.25 * mac
             from postprocessing.polar import build_polar
-            polar = build_polar(self.all_results)
+            polar = build_polar(self._active_rows())
             res = balance_assessment(
                 items, polar, mac=mac, x_ref_over_c=0.25,
                 x_le_mac=x_le_mac,
@@ -7465,7 +7690,7 @@ class MainWindow(QMainWindow):
                 from postprocessing.polar import (build_polar,
                                                   linear_fit_cl_alpha,
                                                   stall_point)
-                pol = build_polar(self.all_results)
+                pol = build_polar(self._active_rows())
                 if cl_alpha is None and pol["aoa"].size >= 2:
                     cl_alpha = linear_fit_cl_alpha(
                         pol["aoa"], pol["cl"])["cl_alpha_rad"]
@@ -7552,8 +7777,10 @@ class MainWindow(QMainWindow):
         """Строки таблицы результатов → list[dict] для постобработки."""
         rows = []
         for r in range(self.table.rowCount()):
+            if "mode_box" in vars(self) and self.table.isRowHidden(r):
+                continue
             status = self.table.item(r, 5)
-            if status and (status.data(Qt.UserRole) is False or status.text() != "OK"):
+            if status and (status.data(Qt.UserRole) is False or status.text() not in ("OK", "Вручную")):
                 continue
 
             def value(column):
@@ -7697,6 +7924,10 @@ class MainWindow(QMainWindow):
                       mach=self.sp_w["mach"].value())
             from physics import aeroelastic, structural, balance
             sections = []
+            if "mode_box" in vars(self):
+                kw["project_info"]["Режим"] = self.mode_box.currentText()
+                if any(row.get("edited") for row in self._active_rows()):
+                    kw["project_info"]["Примечание"] = "Есть ручные правки"
             if kw["template"] == "полный":
                 for name, module in (("_last_aeroelastic", aeroelastic),
                                      ("_last_structural", structural),

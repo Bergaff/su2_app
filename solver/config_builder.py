@@ -250,7 +250,7 @@ MESH_FILENAME= {os.path.basename(str(p.get('MESH_FILENAME', 'mesh.su2')))}
 MESH_FORMAT= SU2
 MACH_NUMBER= {float(p['mach']):.6f}
 AOA= {float(p['aoa']):.8g}
-SIDESLIP_ANGLE= 0.0
+SIDESLIP_ANGLE= {float(p.get("beta", 0.0))}
 FREESTREAM_PRESSURE= {float(p['pressure']):.3f}
 FREESTREAM_TEMPERATURE= {float(p['temperature']):.3f}
 REF_LENGTH= {float(p['ref_length']):.12g}
@@ -388,7 +388,7 @@ MESH_FILENAME= {os.path.basename(str(p.get('MESH_FILENAME', 'mesh.su2')))}
 MESH_FORMAT= SU2
 MACH_NUMBER= {float(p['mach']):.6f}
 AOA= {float(p['aoa']):.8g}
-SIDESLIP_ANGLE= 0.0
+SIDESLIP_ANGLE= {float(p.get("beta", 0.0))}
 FREESTREAM_PRESSURE= {float(p['pressure']):.3f}
 FREESTREAM_TEMPERATURE= {float(p['temperature']):.3f}
 REYNOLDS_NUMBER= {float(p['reynolds']):.6f}
@@ -438,7 +438,7 @@ OUTPUT_WRT_FREQ= 100
 """
 
 
-def _inc_velocity(speed: float, aoa_deg: float) -> tuple:
+def _inc_velocity(speed: float, aoa_deg: float, beta_deg: float = 0) -> tuple:
     """Скорость набегающего потока для несжимаемого решателя INC_*.
 
     SU2 кодирует угол атаки в компонентах ``INC_VELOCITY_INIT``. Ось
@@ -447,7 +447,8 @@ def _inc_velocity(speed: float, aoa_deg: float) -> tuple:
     """
     a = math.radians(float(aoa_deg or 0.0))
     v = float(speed or 0.0)
-    return v * math.cos(a), 0.0, v * math.sin(a)
+    b = math.radians(beta_deg)
+    return v * math.cos(a)*math.cos(b), v*math.sin(b), v * math.sin(a)*math.cos(b)
 
 
 def build_inc_config(p: Mapping, markers=None, restart: bool = False,
@@ -487,7 +488,7 @@ def build_inc_config(p: Mapping, markers=None, restart: bool = False,
     cfl_adapt = "YES"
     lin_iter = LINEAR_SOLVER_ITER
 
-    u, v, w = _inc_velocity(p.get("speed", 0.0), p.get("aoa", 0.0))
+    u, v, w = _inc_velocity(p.get("speed", 0.0), p.get("aoa", 0.0), p.get("beta", 0.0))
     density = float(p.get("rho", 1.225) or 1.225)
 
     # === ENABLE_CUDA: GPU-ветка произведения матрицы на вектор =========
@@ -683,6 +684,7 @@ def build_su2_config(aoa: float, physics: Mapping, solver: str,
         "MESH_FILENAME": mesh_filename,
         "mach": float(physics.get("mach", 0.0)),
         "aoa": float(aoa),
+        "beta": float(physics.get("beta", 0)),
         "pressure": float(physics.get("pressure", 101325.0)),
         "temperature": float(physics.get("temperature", 288.15)),
         "reynolds": _calculate_reynolds(physics, ref_length),
@@ -904,6 +906,8 @@ def write_case_config(case_dir: str, aoa: float, session) -> str:
         solver_final = low_mach_incompressible_solver(
             session.solver, _mach)
 
+    if session.physics.get("beta") and enabled_planes:
+        raise ValueError("Для скольжения нужна полная сетка без симметрии")
     return write_su2_config(
         path=os.path.join(case_dir, "config.cfg"),
         aoa=aoa,

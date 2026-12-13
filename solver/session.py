@@ -13,6 +13,7 @@ class CalculationSession:
         self.work_dir = work_dir
         os.makedirs(self.work_dir, exist_ok=True)
         self.session_id = ""
+        self.plan = []
         self.mode = "single"
         self.solver = "EULER"
         self.physics = {}
@@ -45,7 +46,8 @@ class CalculationSession:
     # ------------------------------------------------------------------
     def start_new(self, mode, solver, physics, ref_data, active_markers,
                   aoa_list, cpu_cores=1, n_bodies=None, n_points=None,
-                  cfl_aggressive=None):
+                  cfl_aggressive=None, plan=None):
+        self.plan = list(plan or [])
         self.session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.mode = mode
         self.solver = solver
@@ -69,11 +71,19 @@ class CalculationSession:
         self.use_incompressible_at_low_mach = True
         self.case_dirs = [os.path.join(self.work_dir,
                                        f"case_{self.session_id}",
-                                       f"aoa_{a:+.2f}")
-                          for a in self.aoa_list]
+                                       f"point_{i:05d}_aoa_{a:+.2f}" if self.plan else f"aoa_{a:+.2f}")
+                          for i, a in enumerate(self.aoa_list)]
         self.save()
 
     # ------------------------------------------------------------------
+    def select_point(self, idx):
+        if self.plan:
+            from config.flight_conditions import FlightConditions
+            row = self.plan[idx]
+            self.physics = FlightConditions(speed_m_s=row["speed"], altitude_m=row["altitude"],
+                                            aoa_deg=row["aoa"]).to_physics_dict()
+            self.physics["beta"] = row["beta"]
+
     def current_case_dir(self):
         if 0 <= self.current_index < len(self.case_dirs):
             return self.case_dirs[self.current_index]
@@ -118,10 +128,15 @@ class CalculationSession:
     def meta_path(self):
         return os.path.join(self.work_dir, self.SESSION_META)
 
+    OPTIONS = ("use_symmetry", "symmetry_planes", "use_ramp_aoa", "turb_model",
+               "mesh_quality", "n_bodies", "n_points", "cfl_aggressive")
+
     def save(self):
         data = {
             "session_id": self.session_id,
             "mode": self.mode,
+            "plan": self.plan,
+            "options": {k: getattr(self, k) for k in self.OPTIONS if hasattr(self, k)},
             "solver": self.solver,
             "physics": self.physics,
             "ref_data": list(self.ref_data),
@@ -138,8 +153,9 @@ class CalculationSession:
             "use_incompressible_at_low_mach": self.use_incompressible_at_low_mach,
         }
         try:
-            with open(self.meta_path(), "w", encoding="utf-8") as f:
+            with open(self.meta_path()+".tmp", "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(self.meta_path()+".tmp", self.meta_path())
         except Exception:
             pass
 
@@ -157,6 +173,10 @@ class CalculationSession:
         except Exception:
             return False
         self.session_id = d.get("session_id", "")
+        self.plan = d.get("plan", [])
+        for key, value in d.get("options", {}).items():
+            if key in self.OPTIONS:
+                setattr(self, key, value)
         self.mode = d.get("mode", "single")
         self.solver = d.get("solver", "EULER")
         self.physics = d.get("physics", {})
