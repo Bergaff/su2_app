@@ -44,7 +44,7 @@ def build_polar(results: Sequence[dict],
             continue
         if cd <= 0.0:
             continue
-        if not include_non_converged and r.get("converged") is False:
+        if r.get("error") or (not include_non_converged and r.get("converged") is False):
             continue
         try:
             cm = float(r.get("cm", float("nan")))
@@ -84,12 +84,12 @@ def linear_fit_cl_alpha(aoa: np.ndarray, cl: np.ndarray,
     """
     aoa = np.asarray(aoa, dtype=float)
     cl = np.asarray(cl, dtype=float)
-    if aoa.size < 2:
+    if aoa.size < 2 or np.ptp(aoa) == 0:
         return {"cl_alpha_deg": float("nan"), "cl_alpha_rad": float("nan"),
                 "alpha0": float("nan"), "r2": float("nan"), "n_points": int(aoa.size)}
 
     mask = _linear_region_mask(cl, fraction)
-    if int(mask.sum()) < 2:
+    if int(mask.sum()) < 2 or np.ptp(aoa[mask]) == 0:
         mask = np.ones_like(cl, dtype=bool)
     x, y = aoa[mask], cl[mask]
 
@@ -117,11 +117,11 @@ def drag_polar_fit(cl: np.ndarray, cd: np.ndarray, aspect_ratio: float,
     cl = np.asarray(cl, dtype=float)
     cd = np.asarray(cd, dtype=float)
     ar = float(aspect_ratio)
-    if cl.size < 2 or ar <= 0:
+    if cl.size < 2 or ar <= 0 or np.ptp(cl ** 2) == 0:
         return {"cd0": float("nan"), "oswald_e": float("nan"), "r2": float("nan")}
 
     mask = _linear_region_mask(cl, fraction)
-    if int(mask.sum()) < 2:
+    if int(mask.sum()) < 2 or np.ptp(cl[mask] ** 2) == 0:
         mask = np.ones_like(cl, dtype=bool)
     x = cl[mask] ** 2
     y = cd[mask]
@@ -202,7 +202,7 @@ def integrated_characteristics(polar: Dict[str, np.ndarray],
     if mach is not None:
         out["mach"] = float(mach)
 
-    if weight_n and st and rho > 0 and s_ref > 0:
+    if weight_n and weight_n > 0 and st and st["cl"] > 0 and rho > 0 and s_ref > 0:
         out["v_stall"] = math.sqrt(
-            2.0 * float(weight_n) / (rho * s_ref * max(st["cl"], 1e-6)))
+            2.0 * float(weight_n) / (rho * s_ref * st["cl"]))
     return out

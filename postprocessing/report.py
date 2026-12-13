@@ -97,7 +97,8 @@ def make_report(results: Sequence[dict],
                 weight_n: Optional[float] = None,
                 rho: float = 1.225,
                 s_ref: float = 1.0,
-                mach: Optional[float] = None) -> str:
+                mach: Optional[float] = None,
+                sections: Sequence[str] = ()) -> str:
     """Формирует отчёт по шаблону.
 
     ``template`` — один из :data:`TEMPLATES`.
@@ -118,7 +119,7 @@ def make_report(results: Sequence[dict],
            f"Дата:   {stamp}",
            "=" * 52]
 
-    if project_info:
+    if project_info and tpl != "поляра":
         out.append("ДАННЫЕ ЗАДАЧИ")
         out.extend(_project_lines(project_info))
         out.append("-" * 52)
@@ -143,6 +144,10 @@ def make_report(results: Sequence[dict],
         out.append(f"  K_max = {_fmt(k, 2)} при α = "
                    f"{_fmt(chars.get('aoa_best_k'), 1)} град; "
                    f"Cl_max = {_fmt(cl, 3)}.")
+
+    if tpl == "полный":
+        for section in sections:
+            out.extend(["-" * 52, section])
 
     out.append("=" * 52)
     return "\n".join(out)
@@ -180,7 +185,7 @@ def export_csv(path: str, results: Sequence[dict]) -> str:
         for i in range(aoa.size):
             w.writerow([f"{polar['aoa'][i]:.4f}", f"{polar['cl'][i]:.6f}",
                         f"{polar['cd'][i]:.6f}", f"{polar['k'][i]:.4f}",
-                        f"{polar['cm'][i]:.6f}"])
+                        f"{polar['cm'][i]:.6f}" if math.isfinite(polar["cm"][i]) else ""])
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         f.write(buf.getvalue())
     return path

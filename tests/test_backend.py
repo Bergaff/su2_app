@@ -1186,7 +1186,7 @@ class _FakeTable:
         v = self._rows[r][c] if c < len(self._rows[r]) else None
         if v is None:
             return None
-        return type("I", (), {"text": lambda s, v=v: str(v)})()
+        return type("I", (), {"text": lambda s, v=v: str(v), "data": lambda s, role: None})()
 
 
 _ROWS = [[a, 0.11 * a, 0.02 + 0.005 * a ** 2, -0.05 * a]

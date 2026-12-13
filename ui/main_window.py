@@ -655,9 +655,12 @@ class MainWindow(QMainWindow):
         open_action = file_menu.addAction("Открыть проект")
         open_action.triggered.connect(self.load_project)
         save_action = file_menu.addAction("Сохранить проект")
+        self._project_path = None
+        save_action.setShortcut("Ctrl+S")
         save_action.triggered.connect(self.save_project)
         save_as_action = file_menu.addAction("Сохранить как...")
-        save_as_action.triggered.connect(self.save_project)
+        save_as_action.setShortcut("Ctrl+Shift+S")
+        save_as_action.triggered.connect(self.save_project_as)
         file_menu.addSeparator()
         reset_action = file_menu.addAction("Сбросить интерфейс")
         reset_action.triggered.connect(self.reset_interface)
@@ -693,6 +696,8 @@ class MainWindow(QMainWindow):
         btn_open.clicked.connect(self.load_project)
         btn_save = QPushButton("Сохранить")
         btn_save.clicked.connect(self.save_project)
+        btn_save_as = QPushButton("Сохранить как…")
+        btn_save_as.clicked.connect(self.save_project_as)
         btn_mesh_build = QPushButton("Построить сетку")
         btn_mesh_build.clicked.connect(self.make_mesh_from_bodies)
         btn_run_sol = QPushButton("Запустить расчёт")
@@ -707,7 +712,7 @@ class MainWindow(QMainWindow):
         btn_cancel_sol = QPushButton("Отмена")
         btn_cancel_sol.clicked.connect(self.cancel_calculation)
         self.ribbon_btn_cancel = btn_cancel_sol
-        for btn in [btn_open, btn_save, btn_mesh_build, btn_run_sol,
+        for btn in [btn_open, btn_save, btn_save_as, btn_mesh_build, btn_run_sol,
                     btn_pause_sol, btn_resume_sol, btn_cancel_sol]:
             home_lay.addWidget(btn)
         self.ribbon_btn_mesh = btn_mesh_build
@@ -3019,10 +3024,43 @@ class MainWindow(QMainWindow):
     # ПРОЕКТ: СОХРАНЕНИЕ / ЗАГРУЗКА
     # =============================================================
     def save_project(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Сохранить проект", "",
-                                              "JSON (*.json)")
+        if self._project_path:
+            self._write_project(self._project_path)
+        else:
+            self.save_project_as()
+
+    def save_project_as(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить проект как", self._project_path or "project.json",
+            "JSON (*.json)")
         if not path:
             return
+        if not os.path.splitext(path)[1]:
+            path += ".json"
+            if os.path.exists(path) and QMessageBox.question(
+                    self, "Сохранить проект", f"Заменить файл {path}?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+        self._write_project(path)
+
+    def _write_project(self, path):
+        from PyQt5.QtCore import QSaveFile, QIODevice
+        try:
+            payload = json.dumps(self._project_data(), indent=2,
+                                 ensure_ascii=False, allow_nan=False).encode("utf-8")
+            target = QSaveFile(path)
+            if not target.open(QIODevice.WriteOnly):
+                raise OSError(target.errorString())
+            if target.write(payload) != len(payload) or not target.commit():
+                raise OSError(target.errorString())
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Не удалось сохранить проект", str(exc))
+            return
+        self._project_path = path
+        self.project_saved = True
+        self.log_text.append(f"Проект сохранён: {path}")
+
+    def _project_data(self):
         opt_points = []
         if hasattr(self, 'points_table'):
             for row in range(self.points_table.rowCount()):
@@ -3087,6 +3125,7 @@ class MainWindow(QMainWindow):
                 "cl_alpha": self.st_w["cl_alpha"].value(),
                 "dist": self.st_w["dist"].currentText(),
             } if getattr(self, "st_w", None) else {},
+            "report_params": self._report_params(),
             "aeroelastic_params": {
                 "mass_wing": self.ae_w["mass_wing"].value(),
                 "x_ea_ratio": self.ae_w["x_ea_ratio"].value(),
@@ -3096,19 +3135,64 @@ class MainWindow(QMainWindow):
                 "v_dive": self.ae_w["v_dive"].value(),
             } if getattr(self, "ae_w", None) else {},
         }
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        self.log_text.append(f"Проект сохранён: {path}")
-        self.project_saved = True
+        return data
+
+    def _report_params(self):
+        return {
+            "project_name": self.sp_w["project_name"].text(),
+            "template": self.sp_w["template"].currentText(),
+            "span": self.ae_w["span"].value(),
+            **{key: self.sp_w[key].value() for key in ("weight", "rho", "s_ref", "mach")},
+        }
+
+    def _restore_report_params(self, params):
+        self.sp_w["project_name"].setText(str(params.get("project_name", "Без имени")))
+        self.sp_w["template"].setCurrentText(str(params.get("template", "краткий")))
+        self.ae_w["span"].setValue(float(params.get("span", 15.0)))
+        for key, default in (("weight", 1200.0), ("rho", 1.225), ("s_ref", 12.0), ("mach", 0.15)):
+            self.sp_w[key].setValue(float(params.get(key, default)))
 
     def load_project(self):
+        if self.session_runner and self.session_runner.isRunning():
+            QMessageBox.warning(self, "Открыть проект", "Дождитесь окончания расчёта.")
+            return
         path, _ = QFileDialog.getOpenFileName(self, "Открыть проект", "",
                                               "JSON (*.json)")
         if not path:
             return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or not isinstance(data.get("bodies"), list):
+                raise ValueError("Файл не содержит проекта AeroOpt.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Не удалось открыть проект", str(exc))
+            return
+        if self.all_results and QMessageBox.question(
+                self, "Открыть проект",
+                "Текущие результаты будут очищены. Продолжить?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         QApplication.setOverrideCursor(Qt.WaitCursor)
-        with open(path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
+        self._project_path = None
+        self.project_saved = False
+        try:
+            self._apply_project(data)
+        except Exception as exc:
+            QMessageBox.warning(self, "Проект загружен не полностью", str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if len(self.bodies) != len(data["bodies"]):
+            QMessageBox.warning(self, "Проект загружен не полностью",
+                                "Часть геометрии недоступна. При сохранении "
+                                "выберите новый файл, чтобы сохранить оригинал.")
+            return
+        self._project_path = path
+        self.log_text.append(f"Проект загружен: {path}")
+        self.project_saved = True
+
+    def _apply_project(self, data):
         self.plotter.clear()
         self.plotter.add_axes()
         self.bodies.clear()
@@ -3345,9 +3429,18 @@ class MainWindow(QMainWindow):
             pass
         self.update_bodies_table()
         # камеру НЕ сбрасываем — оставляем как было до загрузки
-        QApplication.restoreOverrideCursor()
-        self.log_text.append(f"Проект загружен: {path}")
-        self.project_saved = True
+        self._restore_report_params(data.get("report_params") or {})
+        self._clear_results()
+        self._last_balance_mass = 0.0
+
+    def _clear_results(self):
+        self.table.setRowCount(0)
+        self.all_results = []
+        self.plot_canvas.update_plots([])
+        self.btn_save_csv.setEnabled(False)
+        self.btn_copy_csv.setEnabled(False)
+        self.sp_w["out"].clear()
+        self._last_aeroelastic = self._last_structural = self._last_balance = None
 
     # =============================================================
     # UI-ОБРАБОТЧИКИ КОМПОНЕНТОВ
@@ -5303,8 +5396,7 @@ class MainWindow(QMainWindow):
         else:
             aoa_list = [self.input_aoa.value()]
             mode = "single"
-        self.table.setRowCount(0)
-        self.all_results = []
+        self._clear_results()
         self.session = CalculationSession(WORK_DIR_BASE)
         # Запоминаем качество сетки — это влияет на INNER_ITER в config.cfg
         mesh_quality_now = self.combo_mesh_quality.currentText()
@@ -5623,14 +5715,17 @@ class MainWindow(QMainWindow):
         cl = res.get('cl', 0)
         cd = res.get('cd', 0)
         cm = res.get('cm', 0)
-        k = cl / cd if cd > 0.001 else 0
+        k = cl / cd if cd > 0 else 0
         is_err = res.get('error', True)
         status_text = "OK" if not is_err else res.get("error_msg", "Ошибка расчета")
         values = [str(res.get('aoa', 0)), f"{cl:.4f}", f"{cd:.5f}",
                   f"{cm:.4f}", f"{k:.2f}", status_text]
         for i, v in enumerate(values):
             item = QTableWidgetItem(v)
+            if i < 4:
+                item.setData(Qt.UserRole, (v, res.get(("aoa", "cl", "cd", "cm")[i])))
             if i == 5:
+                item.setData(Qt.UserRole, not is_err and res.get("converged") is not False)
                 item.setBackground(QColor(255, 200, 200) if is_err
                                    else QColor(200, 255, 200))
                 if is_err:
@@ -6226,7 +6321,7 @@ class MainWindow(QMainWindow):
                 cl, cd = r.get('cl', 0), r.get('cd', 0)
                 w.writerow({"AoA": r.get('aoa', 0), "Cl": cl, "Cd": cd,
                             "Cm": r.get('cm', 0),
-                            "L/D": cl / cd if cd > 0.001 else 0})
+                            "L/D": cl / cd if cd > 0 else 0})
         return buf.getvalue()
 
     def copy_polar_csv(self):
@@ -7457,13 +7552,24 @@ class MainWindow(QMainWindow):
         """Строки таблицы результатов → list[dict] для постобработки."""
         rows = []
         for r in range(self.table.rowCount()):
-            def _val(c, row=r):
-                it = self.table.item(row, c)
-                return it.text().strip() if it else ""
+            status = self.table.item(r, 5)
+            if status and (status.data(Qt.UserRole) is False or status.text() != "OK"):
+                continue
+
+            def value(column):
+                item = self.table.item(r, column)
+                if item is None:
+                    return None
+                # До ручной правки используем исходную точность SU2.
+                original = item.data(Qt.UserRole)
+                if original and original[0] == item.text():
+                    return original[1]
+                return item.text().strip() or None
+
             try:
-                rows.append({"aoa": float(_val(0)), "cl": float(_val(1)),
-                             "cd": float(_val(2)),
-                             "cm": float(_val(3) or 0.0), "converged": True})
+                aoa, cl, cd = (float(value(c)) for c in range(3))
+                if cd > 0 and all(map(math.isfinite, (aoa, cl, cd))):
+                    rows.append(dict(aoa=aoa, cl=cl, cd=cd, cm=value(3)))
             except (TypeError, ValueError):
                 continue
         return rows
@@ -7483,7 +7589,7 @@ class MainWindow(QMainWindow):
         rows = self._results_rows()
         if len(rows) < 3:
             raise ValueError(
-                "в таблице результатов меньше трёх точек — поляру не "
+                "в таблице результатов меньше трёх точек с корректными данными — поляру не "
                 "построить. Сначала выполните расчёт по нескольким углам "
                 "атаки.")
         polar = build_polar(rows)
@@ -7492,15 +7598,15 @@ class MainWindow(QMainWindow):
             weight_n=self.sp_w["weight"].value() * 9.80665,
             rho=self.sp_w["rho"].value(), s_ref=self.sp_w["s_ref"].value(),
             mach=self.sp_w["mach"].value())
-        self._last_polar_rows = rows
-        self._last_polar_chars = chars
         return chars
 
     @staticmethod
     def _format_polar_chars(ch: dict) -> str:
         def f(key, unit="", nd=4):
             v = ch.get(key)
-            return "—" if v is None else f"{float(v):.{nd}f} {unit}".strip()
+            if v is None or not math.isfinite(float(v)):
+                return "—"
+            return f"{float(v):.{nd}f} {unit}".strip()
         return "\n".join([
             "ИНТЕГРАЛЬНЫЕ ХАРАКТЕРИСТИКИ ПО ПОЛЯРЕ",
             "=" * 44,
@@ -7532,7 +7638,7 @@ class MainWindow(QMainWindow):
 
     def export_polar_csv(self):
         """Экспорт поляры в CSV (разделитель «;», UTF-8 BOM для Excel)."""
-        rows = getattr(self, "_last_polar_rows", None) or self._results_rows()
+        rows = self._results_rows()
         if len(rows) < 1:
             self.sp_w["out"].setText("Внимание: Нет данных для экспорта")
             return
@@ -7549,43 +7655,59 @@ class MainWindow(QMainWindow):
             self.sp_w["out"].append(f"\nВнимание: Не удалось сохранить: {e}")
 
     def export_analysis_report(self):
-        """Отчёт по шаблону (HTML) + CSV с полярой."""
+        """Отчёт по шаблону (HTML или TXT) + CSV с полярой."""
         rows = self._results_rows()
         if len(rows) < 3:
             self.sp_w["out"].setText(
-                "Внимание: В таблице результатов меньше трёх точек — отчёт не "
+                "Внимание: В таблице результатов меньше трёх точек с корректными данными — отчёт не "
                 "сформировать.")
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Сохранить отчёт", "report.html",
+        path, selected = QFileDialog.getSaveFileName(
+            self, "Сохранить отчёт", "report",
             "HTML (*.html);;Текст (*.txt)")
         if not path:
             return
         try:
-            from html import escape as html_escape
-            from postprocessing.report import export_csv, render_html
+            from postprocessing.report import export_csv, render_html, make_report
+            stem, ext = os.path.splitext(path)
+            if not ext:
+                ext = ".txt" if "*.txt" in selected else ".html"
+                path += ext
+                if os.path.exists(path) and QMessageBox.question(
+                        self, "Отчёт", f"Заменить файл {path}?",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+            if ext.lower() not in (".html", ".htm", ".txt"):
+                raise ValueError("Выберите расширение .html или .txt")
+            csv_path = stem + "_polar.csv"
+            if os.path.exists(csv_path) and QMessageBox.question(
+                    self, "Поляра", f"Заменить файл {csv_path}?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
             kw = dict(aspect_ratio=self._aspect_ratio_from_ui(),
                       template=self.sp_w["template"].currentText(),
-                      project_info={"name": self.sp_w["project_name"].text()},
+                      project_info={"Проект": self.sp_w["project_name"].text(),
+                                    "Вес, кгс": self.sp_w["weight"].value(),
+                                    "Плотность, кг/м³": self.sp_w["rho"].value(),
+                                    "Площадь, м²": self.sp_w["s_ref"].value(),
+                                    "Размах, м": self.ae_w["span"].value()},
                       weight_n=self.sp_w["weight"].value() * 9.80665,
                       rho=self.sp_w["rho"].value(),
                       s_ref=self.sp_w["s_ref"].value(),
                       mach=self.sp_w["mach"].value())
-            text = render_html(rows, **kw)
-            ae = getattr(self, "_last_aeroelastic", None)
-            st = getattr(self, "_last_structural", None)
-            extra = ""
-            if ae:
-                from physics import aeroelastic as AE
-                extra += "<pre>" + html_escape(AE.format_report(ae)) + "</pre>"
-            if st:
-                from physics import structural as ST
-                extra += "<pre>" + html_escape(ST.format_report(st)) + "</pre>"
-            if extra:
-                text = text.replace("</body>", extra + "</body>")
+            from physics import aeroelastic, structural, balance
+            sections = []
+            if kw["template"] == "полный":
+                for name, module in (("_last_aeroelastic", aeroelastic),
+                                     ("_last_structural", structural),
+                                     ("_last_balance", balance)):
+                    result = getattr(self, name, None)
+                    if result:
+                        sections.append(module.format_report(result))
+            render = make_report if ext.lower() == ".txt" else render_html
+            text = render(rows, sections=sections, **kw)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
-            csv_path = os.path.splitext(path)[0] + "_polar.csv"
             export_csv(csv_path, rows)
             self.log_text.append(f"Отчёт сохранён: {path}")
             self.sp_w["out"].append(f"\nОтчёт: {path}\nПоляра: {csv_path}")
