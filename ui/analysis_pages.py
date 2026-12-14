@@ -179,11 +179,13 @@ def build_structural_page(on_calc=None, on_vn=None) -> tuple:
 
     gb3 = QGroupBox("Для V-n диаграммы (0 = взять из поляры/RefData)")
     f3 = QFormLayout(gb3)
-    w["cl_max"] = QDoubleSpinBox(); w["cl_max"].setRange(0.2, 4.0)
+    w["cl_max"] = QDoubleSpinBox(); w["cl_max"].setRange(0.0, 4.0)
+    w["cl_max"].setSpecialValueText("Авто по поляре")
     w["cl_max"].setValue(0.0); w["cl_max"].setDecimals(2)
     w["cl_max"].setToolTip("Максимальный коэффициент подъёмной силы; "
                            "0 — взять из поляры расчётов")
-    w["cl_alpha"] = QDoubleSpinBox(); w["cl_alpha"].setRange(0.5, 10.0)
+    w["cl_alpha"] = QDoubleSpinBox(); w["cl_alpha"].setRange(0.0, 10.0)
+    w["cl_alpha"].setSpecialValueText("Авто по поляре")
     w["cl_alpha"].setValue(0.0); w["cl_alpha"].setDecimals(2)
     w["cl_alpha"].setToolTip("Наклон C_Lα, 1/рад; 0 — из поляры расчётов")
     f3.addRow("CL_max:", w["cl_max"])

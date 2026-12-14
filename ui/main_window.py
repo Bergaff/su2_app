@@ -7451,6 +7451,11 @@ class MainWindow(QMainWindow, ResultsMixin):
             self.log_text.append(f"Внимание: Аэроупругость: {e}")
             return
         p = res["props"]
+        sound_speed = isa_atmosphere(self.flight.altitude_m)[3]
+        if res.get("V_crit") and res["V_crit"] >= 0.3 * sound_speed:
+            warning = (f"При критической скорости M ≈ {res['V_crit'] / sound_speed:.2f} "
+                       "по МСА. Проверьте влияние сжимаемости. Запас не подтверждён.")
+            res = dict(res, verdict=warning if res["ok"] else res["verdict"] + " " + warning)
         text = AE.format_report(res) + (
             "\n\nИсходные данные:\n"
             f"  размах {p['span']:.2f} м, полу-хорда b = {p['b']:.3f} м, "
@@ -7516,6 +7521,7 @@ class MainWindow(QMainWindow, ResultsMixin):
     def run_structural_check(self):
         """Изгибающий момент и запас прочности корневого сечения."""
         w = self.st_w
+        self._last_structural = None
         try:
             from physics import structural as ST
             span = w["span"].value()
@@ -7541,6 +7547,8 @@ class MainWindow(QMainWindow, ResultsMixin):
                     and w["mass_from_balance"].isChecked()
                     and getattr(self, "_last_balance_mass", 0.0) > 1.0):
                 w["mass_aircraft"].setValue(float(self._last_balance_mass))
+            if w["mass_wing"].value() >= w["mass_aircraft"].value():
+                raise ValueError("Масса крыла должна быть меньше полной массы ЛА.")
             cap_area = (w["cap_frac"].value() * chord
                         * max(w["t_ratio"].value() * chord, 1e-6))
             res = ST.structural_assessment(
@@ -7552,16 +7560,12 @@ class MainWindow(QMainWindow, ResultsMixin):
                 sigma_allow=w["sigma_allow"].value(),
                 safety_factor=w["sf"].value())
             text = ST.format_report(res)
+            if (w.get("mass_from_balance") and w["mass_from_balance"].isChecked()
+                    and getattr(self, "_last_balance_mass", 0.0) <= 1.0):
+                text += "\nМасса не получена из балансировки. Проверьте поле «Масса ЛА»."
         except Exception as e:
             w["out"].setText(f"Внимание: Не удалось выполнить расчёт: {e}")
             return
-        w["out"].setText(text)
-        self.log_text.append(
-            f"Прочность: σ = {res['sigma'] / 1e6:.1f} МПа, "
-            f"τ = {res['tau'] / 1e6:.1f} МПа, запас по σ "
-            f"{res['MS_sigma']:+.2f}")
-        self._last_structural = res
-
         w["out"].setText(text)
         self.log_text.append(
             f"Прочность: σ = {res['sigma'] / 1e6:.1f} МПа, "
@@ -7604,6 +7608,8 @@ class MainWindow(QMainWindow, ResultsMixin):
     def balance_fill_from_bodies(self):
         """Строки из загруженных тел: имя + габаритный центр (масса = 0)."""
         t = self.mb_w["table"]
+        self._last_balance = None
+        self._last_balance_mass = 0.0
         t.setRowCount(0)
         for b in self.bodies:
             mesh = b.get("mesh")
@@ -7668,8 +7674,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.mb_w["out"].setText(text)
         self._last_balance = res
         m = float(res.get("m_total") or 0.0)
+        self._last_balance_mass = m
         if m > 0:
-            self._last_balance_mass = m
             if self.st_w["mass_from_balance"].isChecked():
                 self.st_w["mass_aircraft"].setValue(m)
         sm = res.get("sm")
@@ -7702,21 +7708,30 @@ class MainWindow(QMainWindow, ResultsMixin):
             if s_ref <= 0:
                 s_ref = float(self.calculate_reference_data()[1])
             # CL_max / CL_alpha: из полей (0 = авто → из поляры расчётов)
-            cl_max = w["cl_max"].value() or None
-            cl_alpha = w["cl_alpha"].value() or None
-            if cl_max is None or cl_alpha is None:
-                from postprocessing.polar import (build_polar,
-                                                  linear_fit_cl_alpha,
-                                                  stall_point)
+            cl_max = w["cl_max"].value()
+            cl_alpha = w["cl_alpha"].value()
+            sources = ["вручную", "вручную"]
+            notes = []
+            if not cl_max or not cl_alpha:
+                from postprocessing.polar import build_polar, linear_fit_cl_alpha, stall_point
                 pol = build_polar(self._active_rows())
-                if cl_alpha is None and pol["aoa"].size >= 2:
-                    cl_alpha = linear_fit_cl_alpha(
-                        pol["aoa"], pol["cl"])["cl_alpha_rad"]
-                if cl_max is None:
-                    st = stall_point(pol)
-                    cl_max = st["cl"] if st else None
-            cl_max = cl_max or 1.4
-            cl_alpha = cl_alpha or 5.0
+                angles = pol["aoa"]
+                if len(set(angles)) < 2:
+                    raise ValueError("Для режима «Авто» нужны хотя бы два разных угла "
+                                     "активной поляры. Либо задайте CL_max и CLα вручную.")
+                if not cl_alpha:
+                    cl_alpha = linear_fit_cl_alpha(angles, pol["cl"])["cl_alpha_rad"]
+                    sources[1] = "поляра"
+                if not cl_max:
+                    peak = stall_point(pol)
+                    cl_max = peak["cl"]
+                    sources[0] = "поляра"
+                    if peak["aoa"] in (angles[0], angles[-1]):
+                        notes.append("Максимум Cl на границе диапазона. Срыв не подтверждён.")
+            if not all(math.isfinite(x) and x > 0 for x in (cl_max, cl_alpha)):
+                raise ValueError("Проверьте поляру. Нужны положительные CL_max и CLα.")
+            if getattr(self, "_last_balance_mass", 0.0) <= 1.0 and w["mass_from_balance"].isChecked():
+                notes.append("Балансировка без массы. Использовано поле «Масса ЛА».")
             v_c = max(self.flight.speed_m_s, 1.0)
             v_d_field = self.ae_w["v_dive"].value()
             v_d = v_d_field if v_d_field > 0 else 1.4 * v_c
@@ -7760,16 +7775,20 @@ class MainWindow(QMainWindow, ResultsMixin):
         _n_gust = max((g["n_pos"] for g in vnd["gust_points"]),
                       default=0.0)
         _n_size = max(float(vnd["n_limit"]), _n_gust)
-        _gust_note = ""
-        if _n_gust > float(vnd["n_limit"]):
-            _gust_note = (
-                "\n\nВНИМАНИЕ: порыв даёт n = %.2f > манёвренного %.2f — "
-                "расчётный случай для прочности ПОРЫВ. На странице "
-                "«Прочность» задайте перегрузку n_y = %.2f."
-                % (_n_gust, vnd["n_limit"], _n_gust))
-            self.log_text.append(
-                "V-n: порыв определяет прочность — для расчёта прочности "
-                "возьмите n_y = %.2f" % _n_gust)
+        if vnd["v_stall"] > v_c:
+            notes.append("Vs > Vc. На крейсерской скорости не хватает подъёмной силы для 1 g.")
+        if vnd["v_a"] > v_d:
+            notes.append("Va > Vd. Проверьте скорости и CL_max.")
+        if v_d < v_c:
+            notes.append("Задано Vd < Vc. В графике Vd ограничена снизу значением Vc.")
+        if notes:
+            sizing = "Расчётный случай для прочности требует проверки исходных данных."
+        else:
+            sizing = f"Расчётный случай для прочности: n = {_n_size:.2f}"
+            if _n_gust > vnd["n_limit"]:
+                sizing += "\nПорыв превышает манёвренный предел. Проверьте n_y в «Прочности»."
+        for note in notes:
+            self.log_text.append("V-n · " + note)
         w["out"].setText(
             "V-n диаграмма построена.\n\n"
             f"Vs={vnd['v_stall']:.1f}  Va={vnd['v_a']:.1f}  "
@@ -7778,12 +7797,10 @@ class MainWindow(QMainWindow, ResultsMixin):
             f"K_g={vnd['k_g']:.2f}, U={vnd['gust_u']:.1f} м/с\n"
             f"Масса {vnd['mass']:.1f} кг, S={vnd['s_ref']:.2f} м², "
             f"CL_max={vnd['cl_max']:.2f}, CLα={vnd['cl_alpha']:.2f} 1/рад\n"
-            f"Расчётный случай для прочности: n = {_n_size:.2f}"
-            + _gust_note +
-            "\n\nКрасный пунктир — прямые симметричные порывы на Vc и Vd "
-            "(FAR-23.341 с ослаблением K_g). Если они выходят за зелёный "
-            "контур — прочность определяют расчётные случаи порыва, а не "
-            "манёвр.")
+            f"Источники · CL_max — {sources[0]}, CLα — {sources[1]}\n"
+            + "".join("Внимание: " + note + "\n" for note in notes)
+            + sizing + "\nКрасный пунктир показывает оценку порывов при Vc и Vd. "
+            "Проверьте ограничение по срыву и исходные данные до выбора нагрузки.")
         self.log_text.append(
             f"V-n: Vs={vnd['v_stall']:.1f} м/с, Va={vnd['v_a']:.1f} м/с, "
             f"K_g={vnd['k_g']:.2f}")

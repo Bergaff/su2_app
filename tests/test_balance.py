@@ -264,3 +264,36 @@ check("V-n указывает расчётный случай для прочн�
       "Расчётный случай для прочности" in st_w["out"].toPlainText())
 check("лог не пуст после прогонов", len(win.log_text.lines) >= 3)
 
+assert st_w["cl_max"].value() == st_w["cl_alpha"].value() == 0
+assert "CL_max=0.62" in st_w["out"].toPlainText()
+assert "CLα=4.97" in st_w["out"].toPlainText()
+assert "Срыв не подтверждён" in st_w["out"].toPlainText()
+win.all_results = []
+win.plot_vn_diagram()
+assert "два разных угла" in st_w["out"].toPlainText()
+win.balance_fill_from_bodies()
+assert win._last_balance_mass == 0
+st_w["cl_max"].setValue(.2)
+st_w["cl_alpha"].setValue(.5)
+st_w["mass_aircraft"].setValue(1200)
+win.ae_w["v_dive"] = type("Dive", (), {"value": lambda s: 180.0})()
+win.plot_vn_diagram()
+summary = st_w["out"].toPlainText()
+assert "Vs > Vc" in summary and "Va > Vd" in summary
+assert "задайте перегрузку" not in summary
+assert "поле «Масса ЛА»" in summary
+if FAIL:
+    sys.exit(1)
+
+from physics.structural import format_report as format_strength
+case = structural_assessment(span=9.02, chord_root=1.44, mass_aircraft=1200,
+                             mass_wing=600, n_limit=3.8)
+assert abs(case["M_root"] / case["M_analytic"] - .5) < 1e-8
+assert "Эллипс без разгрузки" in format_strength(case)
+assert "по двум консолям" in format_strength(case)
+win.run_structural_check()
+assert "поле «Масса ЛА»" in st_w["out"].toPlainText()
+st_w["mass_wing"].setValue(1200)
+win.run_structural_check()
+assert win._last_structural is None
+assert "меньше полной массы" in st_w["out"].toPlainText()

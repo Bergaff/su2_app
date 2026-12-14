@@ -14,8 +14,8 @@ physics/structural.py — оценочная прочность крыла.
    как разгрузка (inertia relief).
 
 2. **Усилия в корне.** Перерезывающая сила ``Q`` и изгибающий момент
-   ``M`` считаются интегрированием по полуразмаху. Для эллиптического
-   распределения результат совпадает с аналитикой (проверяется
+   ``M`` суммируют усилия двух консолей. Для эллиптического
+   распределения без разгрузки результат совпадает с аналитикой (проверяется
    тестами)::
 
        Q_root = L_total
@@ -342,6 +342,7 @@ def structural_assessment(span: float, chord_root: float,
 
     return {
         "L_total": L_total,
+        "mass_aircraft": mass_aircraft, "mass_wing": mass_wing,
         "Q_root": forces["Q"],
         "M_root": forces["M"],
         "M_analytic": forces["M_analytic"],
@@ -358,7 +359,7 @@ def structural_assessment(span: float, chord_root: float,
         "tip_deflection": float(defl),
         "tip_deflection_ratio": float(defl_ratio),
         "ok": ok,
-        "verdict": ("Прочность обеспечена (оценочно)" if ok else
+        "verdict": ("Условия по σ и τ выполнены для эквивалентного сечения" if ok else
                     "НЕ ОБЕСПЕЧЕНА: увеличьте полки лонжерона "
                     "или высоту сечения"),
     }
@@ -373,10 +374,14 @@ def format_report(res: Dict[str, object]) -> str:
         "ПРОЧНОСТЬ КРЫЛА (оценка)",
         "=" * 44,
         f"Перегрузка расчётная : {_fmt(res.get('n_limit'), 'g', 2)}",
+        f"Масса ЛА / крыла    : {_fmt(res.get('mass_aircraft'), 'кг')} / {_fmt(res.get('mass_wing'), 'кг')}",
+        "Q и M суммированы по двум консолям с разгрузкой массой крыла.",
         f"Подъёмная сила       : {_fmt(res.get('L_total'), 'Н', 0)}",
         f"Перерезывающая Q     : {_fmt(res.get('Q_root'), 'Н', 0)}",
         f"Момент в корне M     : {_fmt(res.get('M_root'), 'Н·м', 0)}",
-        f"  (аналитика, эллипс): {_fmt(res.get('M_analytic'), 'Н·м', 0)}",
+        *([f"Эллипс без разгрузки: {_fmt(res['M_analytic'], 'Н·м', 0)}"]
+          if res.get("M_analytic") is not None and math.isfinite(res["M_analytic"]) else []),
+        "Напряжения оценены по суммарным усилиям. Проверьте сечение одной консоли отдельно.",
         f"Высота лонжерона     : {_fmt(res.get('spar_height'), 'м', 4)}",
         f"Площадь полки        : {_fmt(res.get('cap_area') * 1e4, 'см²', 2)}",
         f"σ изгиба             : {_fmt(res.get('sigma') / 1e6, 'МПа', 1)}",
