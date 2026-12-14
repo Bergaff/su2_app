@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QFormLayout, QLa
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from physics.wing_beam import MATERIALS, solve
+from ui.beam_options import Options, Bench, layer_report
 
 
 class WingBeam(QDialog):
@@ -13,7 +14,7 @@ class WingBeam(QDialog):
         super().__init__(owner)
         self.setProperty("manualTopic", "beam")
         self.setWindowTitle("AeroOpt   /   Лонжерон и распределённые нагрузки    ·    F1")
-        self.resize(1110, 780)
+        self.resize(1180, 780)
         self.owner = owner
         self.result = None
         self.values = {}
@@ -26,8 +27,8 @@ class WingBeam(QDialog):
         self.graph = FigureCanvasQTAgg(Figure(figsize=(6, 6), tight_layout=True))
         self.summary = QTextEdit()
         self.summary.setReadOnly(True)
-        self.tabs.addTab(self.graph, "Эпюры  ·  правая консоль")
-        self.tabs.addTab(self.summary, "Ведомость и диагностика")
+        self.tabs.addTab(self.graph, "Эпюры +Y")
+        self.tabs.addTab(self.summary, "Ведомость")
         form = QFormLayout()
         left.addLayout(form)
 
@@ -52,7 +53,7 @@ class WingBeam(QDialog):
                 "Предел изгиба, МПа", "Предел сдвига, МПа"), MATERIALS[material.currentText()]):
             number(key, label, value)
         material.currentTextChanged.connect(self.preset)
-        form.addRow(QLabel("Двутавр постоянного сечения"))
+        form.addRow(QLabel("Двутавр · размеры у корня"))
         for key, label, value in (("height", "Общая высота, мм", 80),
                 ("width", "Ширина полки, мм", 50), ("cap", "Толщина полки, мм", 6),
                 ("web", "Толщина стенки, мм", 3), ("position", "Положение x/c", .3)):
@@ -62,11 +63,11 @@ class WingBeam(QDialog):
         choice("side", "Консоль SU2", ["Правая (+Y)", "Левая (−Y)"], "Правая (+Y)")
         choice("field", "Поле SU2", ["Cp", "Pressure"], "Cp")
         number("ambient", "p∞ для Pressure, Па", 101325)
-        self.browse = QPushButton("Открыть поверхность крыла…")
+        self.browse = QPushButton("Открыть поверхность SU2…")
         self.browse.clicked.connect(self.pick)
         form.addRow(self.browse)
         self.path = ""
-        self.confirm = QCheckBox("Только крыло · метры · режим SU2 сверен")
+        self.confirm = QCheckBox("Выбор крыла, метры и режим SU2 проверены")
         form.addRow(self.confirm)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -83,6 +84,16 @@ class WingBeam(QDialog):
             signal = field.currentTextChanged if isinstance(field, QComboBox) else field.valueChanged
             signal.connect(self.changed)
         self.confirm.toggled.connect(self.invalidate)
+        self.options = Options(self, saved.get("options", {}))
+        self.tabs.addTab(self.options, "Сечение и SU2")
+        self.layers = QTextEdit()
+        self.layers.setReadOnly(True)
+        self.layers.setStyleSheet("font-family: monospace")
+        self.tabs.addTab(self.layers, "Слои")
+        self.bench = Bench(self)
+        self.tabs.addTab(self.bench, "Испытания")
+        self.preview = FigureCanvasQTAgg(Figure(figsize=(6, 6), tight_layout=True))
+        self.tabs.addTab(self.preview, "Грани SU2")
         self.initial = self.settings()
         self.changed()
         if self.mode.currentText() != "SU2":
@@ -93,8 +104,8 @@ class WingBeam(QDialog):
             self.values[key].setValue(val)
 
     def settings(self):
-        return {key: f.currentText() if isinstance(f, QComboBox) else f.value()
-                for key, f in self.values.items()}
+        return {"options": self.options.data(), **{key: f.currentText() if isinstance(f, QComboBox) else f.value()
+                for key, f in self.values.items()}}
 
     def changed(self):
         su = self.mode.currentText() == "SU2"
@@ -107,10 +118,16 @@ class WingBeam(QDialog):
         self.result = None
         self.export.setEnabled(False)
         self.summary.clear()
-        self.tabs.setTabText(1, "Ведомость и диагностика")
+        self.preview.figure.clear()
+        self.preview.draw_idle()
+        self.tabs.setTabEnabled(5, False)
+        self.layers.setPlainText("Выберите расчёт пакета на вкладке «Сечение и SU2».")
+        self.bench.button.setEnabled(False)
+        self.bench.text.clear()
+        self.tabs.setTabText(1, "Ведомость")
         self.graph.figure.clear()
         self.graph.draw_idle()
-        self.info.setText("Выполните расчёт. Для SU2 укажите поверхность отдельного крыла.")
+        self.info.setText("Выполните расчёт. Для SU2 проверьте способ выбора крыла.")
 
     def done(self, code):
         if self.initial != self.settings():
@@ -134,6 +151,7 @@ class WingBeam(QDialog):
         st = owner.st_w
         params = self.settings()
         material = params.pop("material")
+        options = params.pop("options")
         try:
             mass, wing, source, incomplete = owner._analysis_masses()
             speed, vd, rho = owner._analysis_speeds()
@@ -146,11 +164,12 @@ class WingBeam(QDialog):
             n, sf = st["n_limit"].value(), st["sf"].value()
             su = params["mode"] == "SU2"
             if su and not (self.path and self.confirm.isChecked()):
-                raise ValueError("Выберите отдельное крыло и подтвердите единицы и режим.")
+                raise ValueError("Выберите файл SU2 и подтвердите единицы и режим.")
             side = -1 if su and params["side"].startswith("Левая") else 1
             params["side"] = side
-            self.tabs.setTabText(0, "Эпюры  ·  " + ("правая" if side > 0 else "левая") + " консоль")
-            r = solve(span, chord, mass, wing, n, sf, speed=speed, rho=rho, path=self.path, **params)
+            self.tabs.setTabText(0, "Эпюры +Y" if side > 0 else "Эпюры −Y")
+            model = self.options.inputs(su)
+            r = solve(span, chord, mass, wing, n, sf, speed=speed, rho=rho, path=self.path, **params, **model)
         except Exception as exc:
             self.info.setText("Проверьте данные. " + str(exc))
             self.summary.setPlainText(self.info.text())
@@ -160,9 +179,10 @@ class WingBeam(QDialog):
             notes.append("Неполная ведомость масс. Проверьте массу крыла и ЛА.")
         if vd < speed:
             notes.append("Vd меньше Vc.")
-        if geo and params["width"]/2000 > min(params["position"], 1-params["position"])*geo["chord_tip"]:
+        if geo and r["sizes"][-1, 1]/2000 > min(params["position"], 1-params["position"])*geo["chord_tip"]:
             notes.append("Ширина полки выходит за концевую хорду.")
-        if params["height"]/1000 > st["t_ratio"].value()*(geo["chord_tip"] if geo else chord):
+        if (params["height"]/1000 > st["t_ratio"].value()*chord or
+                (geo and r["sizes"][-1, 0]/1000 > st["t_ratio"].value()*geo["chord_tip"])):
             notes.append("Высота больше оценочной толщины профиля. Проверьте установку.")
         cl = st["cl_max"].value()
         if cl and geo and .5*rho*speed**2*geo["s_ref"]*cl < mass*9.80665:
@@ -173,10 +193,32 @@ class WingBeam(QDialog):
                    f"σ max = {r['sigma']:.2f} МПа    τ max = {r['tau']:.2f} МПа\n"
                    f"Прогиб конца {r['w'][-1]*1000:.2f} мм    Два лонжерона {r['spar']:.2f} кг")
         self.info.setText(summary + f"\nЗамечаний в ведомости: {len(notes)}")
-        self.tabs.setTabText(1, f"Ведомость и диагностика ({len(notes)})")
+        self.tabs.setTabText(1, f"Ведомость ({len(notes)})")
         diag = r["diag"]
+        if su:
+            self.tabs.setTabEnabled(5, True)
+            view = self.preview.figure.subplots()
+            for points, color, label in zip(diag["preview"], ("#bbbfc4", "#13739b"),
+                                            ("Исключено", "Крыло")):
+                if len(points):
+                    view.scatter(points[:, 1], points[:, 0], s=3, c=color, label=label)
+            view.set_title("Центры граней оболочки · вид сверху")
+            view.set_xlabel("Y, м")
+            view.set_ylabel("X, м")
+            view.set_aspect("equal", adjustable="datalim")
+            view.invert_yaxis()
+            view.grid(alpha=.2)
+            view.legend()
+            self.preview.draw_idle()
         compare = (f"Обе консоли {diag['total']:.1f} Н   ·   противоположная {diag['opposite']:.1f} Н"
-                   f"   ·   M без разгрузки {diag['opposite_m']:.1f} Н·м" if diag else "")
+                   f"   ·   M без разгрузки {diag['opposite_m']:.1f} Н·м" if "opposite" in diag else "")
+        material_info = [("Свойства из паспорта" if options["source"] else material + tag),
+            f"E {values[0]:g} ГПа   ·   ρ {values[1]:g} кг/м³   ·   пределы σ / τ {values[2]:g} / {values[3]:g} МПа"]
+        if r["plies"]:
+            self.layers.setPlainText(layer_report(r))
+            material_info = ["Композит · послойный расчёт", str(model['composite']['props']),
+                f"Цай–Ву max · полки {r['plies']['cap']['peak']:.4g}, стенка {r['plies']['web']['peak']:.4g}"]
+        tip_info = " × ".join(f"{v:g}" for v in r['sizes'][-1])
         self.summary.setPlainText("\n".join([
             "ИСХОДНЫЕ ДАННЫЕ   /   СИММЕТРИЧНЫЙ РЕЖИМ", source,
             f"ЛА {mass:g} кг   ·   крыло {wing:g} кг   ·   n = {n:g}   ·   коэффициент {sf:g}",
@@ -185,13 +227,14 @@ class WingBeam(QDialog):
             f"Источник {params['mode']}   ·   равномерная инерционная разгрузка",
             f"{self.path}   ·   {params['field']}   ·   p∞ {params['ambient']:g} Па" if su else "",
             f"Fz ({'+Y' if side > 0 else '−Y'}) {r['Fz'][0]:.1f} Н   ·   2Fz/(mg) = {r['actual']:.3f}", compare,
-            "", material + tag,
-            f"E {values[0]:g} ГПа   ·   ρ {values[1]:g} кг/м³   ·   пределы σ / τ {values[2]:g} / {values[3]:g} МПа",
+            "", *material_info, "Источник свойств · " + (options["source"] or "уточните по паспорту"),
+            "Выбор крыла · " + options['select'] if su else "",
             f"H × B × t × d, мм    {params['height']} × {params['width']} × {params['cap']} × {params['web']}",
+            f"У конца, мм   {tip_info}   ·   EI конца {r['stiffness'][-1]:.5g} Н·м²",
             f"I = {r['I']:.5g} м⁴   ·   EI = {r['EI']:.5g} Н·м²", "", summary, "",
             "ДИАГНОСТИКА", *["• "+note for note in notes],
             "Проверьте вписывание в профиль, устойчивость стенки и свойства материала.",
-            "Только изгиб и сдвиг. Для слоистых материалов требуется расчёт пакета."]))
+            "Только изгиб и сдвиг. Не учтены кручение и расслоение."]))
         for ax, key, label, color in zip(self.graph.figure.subplots(3, 1, sharex=True),
                 ("Q", "M", "w"), ("Q, кН", "M, кН·м", "Прогиб, мм"), ("#146999", "#008476", "#aa5917")):
             z = r[key]*(1000 if key == "w" else .001)
@@ -204,7 +247,10 @@ class WingBeam(QDialog):
         self.graph.draw_idle()
         self.side = side
         self.result = r
+        if self.tabs.currentIndex() == 2:
+            self.tabs.setCurrentIndex(5 if su else (3 if r["plies"] else 0))
         self.export.setEnabled(True)
+        self.bench.button.setEnabled(True)
 
     def save(self):
         name, _ = QFileDialog.getSaveFileName(self, "Эпюры", "wing.csv", "CSV (*.csv)")
@@ -212,7 +258,14 @@ class WingBeam(QDialog):
             try:
                 with open(name, "w", newline="", encoding="utf-8-sig") as file:
                     writer = csv.writer(file)
-                    writer.writerow(["y_m", "Fz_outboard_N", "Q_N", "M_Nm", "w_m"])
-                    writer.writerows(zip(self.side*self.result["y"], *(self.result[k] for k in ("Fz", "Q", "M", "w"))))
+                    r = self.result
+                    columns = dict(y_m=self.side*r["y"], Fz_outboard_N=r["Fz"], Q_N=r["Q"],
+                                   M_Nm=r["M"], w_m=r["w"])
+                    if r["plies"] or self.options.vary.isChecked():
+                        columns.update(EI_Nm2=r["stiffness"], sigma_MPa=r["normal"], tau_MPa=r["tangential"])
+                    for name, rec in r["plies"].items():
+                        columns["TW_"+name] = rec["fi"]
+                    writer.writerow(columns.keys())
+                    writer.writerows(zip(*columns.values()))
             except OSError as exc:
                 QMessageBox.warning(self, "Ошибка записи", str(exc))

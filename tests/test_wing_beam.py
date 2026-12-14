@@ -95,6 +95,66 @@ class Beam(unittest.TestCase):
         np.testing.assert_allclose(q, expected*(1-y), atol=1e-10)
         np.testing.assert_allclose(m, expected*(1-y)**2/2, atol=1e-10)
 
+    def test_taper(self):
+        r = example(tip=(50, 25, 2.5, 1.5))
+        self.assertAlmostEqual(r["stiffness"][-1], r["EI"]/16)
+        self.assertAlmostEqual(r["spar"]/example()["spar"], 7/12, places=5)
+        self.assertGreater(r["w"][-1], example()["w"][-1])
+        with self.assertRaises(ValueError):
+            example(tip=(8, 25, 5, 2))
+
+    def test_composite(self):
+        from physics.laminate import IM7, laminate, failure
+        ud = laminate([0], .001, IM7)
+        self.assertAlmostEqual(ud['Ex']/1e9, IM7['E1'])
+        self.assertAlmostEqual(laminate([90], .001, IM7)['Ex']/1e9, IM7['E2'])
+        for stress in [IM7['Xt'], -IM7['Xc']]:
+            self.assertAlmostEqual(failure(ud, IM7, stress*1e6, 0, 1).max(), 1)
+        self.assertAlmostEqual(failure(ud, IM7, 0, IM7['S']*1e6, 1).max(), 1)
+        stack = laminate([0, 90, 90, 0], .001, IM7)
+        np.testing.assert_allclose(stack['ABD'][:3, 3:], 0, atol=1e-10)
+        self.assertTrue(laminate([0, 90], .001, IM7)['coupled'])
+        cfg = dict(props=IM7, cap="0/0", web="0")
+        r = example(composite=cfg)
+        np.testing.assert_allclose(r["stiffness"], example(modulus=IM7["E1"])["stiffness"])
+        self.assertEqual(len(r["plies"]["cap"]["layers"]), 2)
+        with self.assertRaises(ValueError):
+            example(composite=cfg, tip=(80, 40, 4, 3))
+
+    def test_assembly(self):
+        a = pv.Box(bounds=(0, 1, -5, 5, -.05, .05)).triangulate()
+        b = pv.Box(bounds=(2, 3, -1, 1, 0, 1)).triangulate()
+        for i, body in enumerate((a, b)):
+            body.cell_data["part"] = np.full(body.n_cells, i+1)
+            body.point_data["Cp"] = -body.points[:, 2]*10
+        a.merge(b).cast_to_unstructured_grid().save(self.path)
+        for selection in ("span", dict(marker=("part", 1)), dict(bodies=[(True, a), (False, b)])):
+            r = example(mode="SU2", path=self.path, selection=selection)
+            self.assertAlmostEqual(r["Fz"][0], 5*.5*1.225*60**2)
+        with self.assertRaises(ValueError):
+            example(mode="SU2", path=self.path, selection=dict(marker=("part", 2)))
+        # A continuous shell with a non-wing centre section.
+        mesh = pv.RectilinearGrid([0., 1.], [-5., -1., 1., 5.], [-.05, .05]).extract_surface()
+        mesh.cell_data["part"] = (abs(mesh.cell_centers().points[:, 1]) >= 1).astype(int)
+        mesh.point_data["Cp"] = -mesh.points[:, 2]*10
+        mesh.cast_to_unstructured_grid().save(self.path)
+        r = example(mode="SU2", path=self.path, selection=dict(marker=("part", 1)))
+        self.assertAlmostEqual(r["Fz"][0], 4*.5*1.225*60**2)
+        self.assertEqual(r["diag"]["inner"], 1)
+
+    def test_bench(self):
+        from physics.wing_beam import tip_test
+        from ui.beam_options import pazy, compare
+        y = np.linspace(0, 1, 201)
+        l, n = tip_test(y, np.ones_like(y), [-.001, 0, .001])
+        np.testing.assert_allclose(n, l, atol=2e-8)
+        m, observed, linear, nonlinear = pazy()
+        self.assertEqual(len(m), 15)
+        self.assertAlmostEqual(np.mean((observed-linear)**2)**.5, 6.329, places=3)
+        self.assertAlmostEqual(np.mean((observed-nonlinear)**2)**.5, 1.134, places=3)
+        self.path.write_text("force_N,tip_mm\n0,0\n10,4.54\n")
+        self.assertIn("С поворотом", compare(self.path, example()))
+
     def test_ui(self):
         from PyQt5.QtWidgets import QApplication, QWidget
         from ui import main_window as mw
@@ -126,12 +186,28 @@ class Beam(unittest.TestCase):
             rows = self.path.read_text(encoding="utf-8-sig").splitlines()
             self.assertEqual(len(rows), 202)
             self.assertEqual(rows[0], "y_m,Fz_outboard_N,Q_N,M_Nm,w_m")
+            beam.options.clt.setChecked(True)
+            beam.options.vary.setChecked(True)
+            beam.options.source.setText("test")
+            with patch("ui.beam_options.QFileDialog.getSaveFileName", return_value=(str(self.path), "")):
+                beam.options.passport(True)
+            beam.options.fields["E1"].setValue(100)
+            self.assertFalse(beam.options.source.text())
+            with patch("ui.beam_options.QFileDialog.getOpenFileName", return_value=(str(self.path), "")):
+                beam.options.passport(False)
+            self.assertEqual(beam.options.fields["E1"].value(), 171.42)
+            beam.calculate()
+            self.assertTrue(beam.result["plies"])
             beam.reject()
             self.assertEqual(w.beam_settings["density"], 2810)
             data = w._project_data()
             w.beam_settings = {}
             w._apply_project(data)
             self.assertEqual(w.beam_settings["density"], 2810)
+            restored = WingBeam(w)
+            self.assertTrue(restored.options.clt.isChecked())
+            self.assertEqual(restored.options.source.text(), "test")
+            restored.reject()
             w.tree.setCurrentItem(w.item_structural)
             QTest.keyClick(w.tree, Qt.Key_F1)
             manual = w.findChild(Manual)
