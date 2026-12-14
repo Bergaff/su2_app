@@ -114,8 +114,10 @@ except ImportError:
 try:
     from tetgen import TetGen
     HAS_TETGEN = True
-except Exception:
+    _import_error = ""
+except Exception as exc:
     TetGen = None
+    _import_error = f"{type(exc).__name__}: {exc}"
     HAS_TETGEN = False
 
 
@@ -151,6 +153,10 @@ def _load_bodyfit_gmsh():
     генерации сетки это лишняя зависимость.
     """
     try:
+        # PyInstaller хранит модули в архиве без исходных .py.
+        if __package__:
+            from mesh import bodyfit_gmsh
+            return bodyfit_gmsh
         import importlib.util
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "bodyfit_gmsh.py")
@@ -159,13 +165,18 @@ def _load_bodyfit_gmsh():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except Exception:
+    except Exception as exc:
+        _load_bodyfit_gmsh.error = f"{type(exc).__name__}: {exc}"
         return None
 
 
 def _load_surface_refine():
     """Загрузить mesh/surface_refine.py по пути файла (без mesh/__init__)."""
     try:
+        # PyInstaller хранит модули в архиве без исходных .py.
+        if __package__:
+            from mesh import surface_refine
+            return surface_refine
         import importlib.util
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "surface_refine.py")
@@ -174,13 +185,18 @@ def _load_surface_refine():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except Exception:
+    except Exception as exc:
+        _load_surface_refine.error = f"{type(exc).__name__}: {exc}"
         return None
 
 
 def _load_surface_remesh():
     """Загрузить mesh/surface_remesh.py по пути файла (без mesh/__init__)."""
     try:
+        # PyInstaller хранит модули в архиве без исходных .py.
+        if __package__:
+            from mesh import surface_remesh
+            return surface_remesh
         import importlib.util
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "surface_remesh.py")
@@ -189,7 +205,8 @@ def _load_surface_remesh():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except Exception:
+    except Exception as exc:
+        _load_surface_remesh.error = f"{type(exc).__name__}: {exc}"
         return None
 
 
@@ -455,6 +472,10 @@ def _load_solid_union():
     процессе генерации сетки и в тестах это лишняя зависимость.
     """
     try:
+        # PyInstaller хранит модули в архиве без исходных .py.
+        if __package__:
+            from geometry import solid_union
+            return solid_union
         import importlib.util
         path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -464,7 +485,8 @@ def _load_solid_union():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except Exception:
+    except Exception as exc:
+        _load_solid_union.error = f"{type(exc).__name__}: {exc}"
         return None
 
 
@@ -1214,6 +1236,8 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
 
     body_pts, body_faces = union_surfaces(body_meshes, log=log)
     if body_pts is None:
+        reason = getattr(_load_solid_union, "error", "нет общей замкнутой поверхности")
+        log(f"Внимание: Gmsh и TetGen не запущены. Объединение тел не удалось ({reason}).")
         return None
     log("   Готово: объединённая поверхность: %d граней" % len(body_faces))
 
@@ -1264,6 +1288,13 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
         except Exception as e:                                  # pragma: no cover
             log("   Внимание: gmsh-путь не сработал (%s) — пробую TetGen." % e)
 
+    else:
+        log("Внимание: модуль Gmsh не загружен. " +
+            getattr(_load_bodyfit_gmsh, "error", "Причина неизвестна."))
+    if not HAS_TETGEN:
+        log(f"Внимание: TetGen недоступен ({_import_error}).")
+        return None
+
     # Поле размера (изотропное) через TetGen -m ОТКЛЮЧЕНО. Проверено на
     # tetgen 0.8.4: '-m' с фоновой сеткой на плоскостном PLC расчётного
     # короба даёт детерминированный SIGSEGV (exit 139) в 'Interpolating
@@ -1286,6 +1317,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                                       max_volume=max_volume,
                                       bgmesh=bgmesh, log=log)
     if points is None or len(tets) == 0:
+        log("Внимание: TetGen не вернул объёмных элементов.")
         return None
 
     n_rec, n_tot, dev, vmap = count_recovered(points, tets, body_pts, body_faces)

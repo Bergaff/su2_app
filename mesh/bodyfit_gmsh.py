@@ -52,8 +52,10 @@ import numpy as np
 try:
     import gmsh
     HAS_GMSH = True
-except Exception:                       # pragma: no cover - нет gmsh
+    _import_error = ""
+except Exception as exc:                       # pragma: no cover - нет gmsh
     gmsh = None
+    _import_error = f"{type(exc).__name__}: {exc}"
     HAS_GMSH = False
 
 try:
@@ -211,6 +213,10 @@ def _load_bodyfit_tetgen():
     лишняя зависимость.
     """
     try:
+        # PyInstaller хранит модули в архиве без исходных .py.
+        if __package__:
+            from mesh import bodyfit_tetgen
+            return bodyfit_tetgen
         import importlib.util
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "bodyfit_tetgen.py")
@@ -219,7 +225,8 @@ def _load_bodyfit_tetgen():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except Exception:
+    except Exception as exc:
+        _load_bodyfit_tetgen.error = f"{type(exc).__name__}: {exc}"
         return None
 
 
@@ -301,7 +308,7 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
     """
     if not HAS_GMSH:
         log("   Внимание: gmsh не доступен — телооблегающая сетка через "
-            "gmsh невозможна, пробую TetGen.")
+            f"gmsh невозможна ({_import_error}), пробую TetGen.")
         return None
     if not HAS_SCIPY:
         log("   Внимание: для gmsh-пути нужен scipy — пробую TetGen.")
@@ -321,8 +328,8 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
     # (PyQt5) в тестах и в фоновом процессе.
     _bt = _load_bodyfit_tetgen()
     if _bt is None:
-        log("   Внимание: bodyfit_tetgen недоступен — gmsh-путь невозможен, "
-            "пробую TetGen.")
+        log("Внимание: Gmsh не может загрузить bodyfit_tetgen. " +
+            getattr(_load_bodyfit_tetgen, "error", "Причина неизвестна."))
         return None
 
     # Поверхность тела: объединение компонентов (замкнутая оболочка),

@@ -1477,8 +1477,13 @@ class MainWindow(QMainWindow, ResultsMixin):
         su2_lay.addWidget(QLabel("Путь к SU2_CFD.exe:"))
         su2_lay.addWidget(self.txt_su2_path)
         self.parallel = QComboBox()
-        self.parallel.addItems(["OpenMP · одна копия SU2", "MPI · только сборка MPI", "Один процесс"])
+        self.parallel.addItems(["OpenMP · одна копия SU2", "MPI · только сборка MPI", "Один поток"])
         self.parallel.setCurrentIndex({"mpi": 1, "serial": 2}.get(config.data.get("parallel"), 0))
+        self.parallel.setToolTip(
+            "OpenMP · один процесс с несколькими потоками, сборка SU2 -omp.\n"
+            "MPI · несколько процессов, нужны сборка -mpi и mpiexec.\n"
+            "Смена режима действует при следующем запуске SU2."
+        )
         self.parallel.currentIndexChanged.connect(self._set_parallel)
         su2_lay.addWidget(self.parallel)
         su2_btn_lay = QHBoxLayout()
@@ -1617,10 +1622,11 @@ class MainWindow(QMainWindow, ResultsMixin):
 
         # Кнопка применения + индикатор
         cores_apply_lay = QHBoxLayout()
-        self.btn_apply_cores = QPushButton("Готово: Применить")
+        self.btn_apply_cores = QPushButton("Применить")
         self.btn_apply_cores.setToolTip(
-            "Подтвердить выбранную нагрузку CPU. "
-            "Используется при следующем запуске расчёта."
+            "OpenMP позволяет ограничить CPU текущей точки и вернуть их до "
+            "стартового числа потоков. Новое число потоков или процессов MPI "
+            "используется со следующего запуска SU2."
         )
         self.btn_apply_cores.clicked.connect(self.apply_load_level)
         self.lbl_cores_status = QLabel("—")
@@ -1993,8 +1999,11 @@ class MainWindow(QMainWindow, ResultsMixin):
             _res_btns.addWidget(button)
         res_lay_in.addLayout(_res_btns)
         self.bottom_tabs.addTab(tab_results_inner, "Таблица результатов (Results)")
+        from ui.live import LivePlot
+        self.live_plot = LivePlot()
         self.plot_canvas = AeroPlotCanvas(self, width=5, height=3)
         self.bottom_tabs.addTab(self.plot_canvas, "2D Аэро Графики (Aero Plots)")
+        self.bottom_tabs.addTab(self.live_plot, "Ход расчёта SU2")
         self.right_splitter.setSizes([600, 300])
         self.outer_splitter.addWidget(self.left_panel_splitter)
         self.outer_splitter.addWidget(self.right_panel_container)
@@ -2296,6 +2305,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         Ограничивает по mpiexec_max. В CPU+GPU — оставляет минимум
         одно ядро на CPU-часть (FFT, preconditioner).
         """
+        if config.data.get("parallel") == "serial":
+            return 1
         physical = max(1, int(self._cpu_cores_max or 1))
         mpi_max = int(self._cpu_cores_mpi_max or physical)
         override = self._cpu_cores_override()
@@ -2340,7 +2351,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         cores = self._resolve_cores_for_level()
         try:
             self.lbl_cores_status.setText(
-                f"Применено: {cores} ядер CPU ({cpu_pct}%)"
+                f"Выбрано CPU · {cores}"
             )
         except Exception:
             pass
@@ -2464,9 +2475,11 @@ class MainWindow(QMainWindow, ResultsMixin):
         self._compute_device_pending = "cpu"
         self._gpu_percent_pending = 0
         self._gpu_percent_last_applied = 0
-        self.log_text.append(
-            f"Готово: Применено: {cores} ядер CPU ({self._cpu_load_percent()}%)"
-        )
+        runner = getattr(self, "session_runner", None)
+        if runner is not None and runner.isRunning():
+            self.log_text.append(runner.change_cpu_limit(cores))
+        else:
+            self.log_text.append(f"Для запуска выбрано CPU · {cores}")
         # Обновляем индикатор
         self._refresh_load_status_label()
 
@@ -2931,6 +2944,7 @@ class MainWindow(QMainWindow, ResultsMixin):
 
     def _set_parallel(self, index):
         config.data["parallel"] = ("omp", "mpi", "serial")[index]
+        self._refresh_load_status_label()
         config.save()
 
     def save_su2_path(self):
@@ -5471,6 +5485,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                 )
                 self._launch_session_runner()
                 return
+        self._cpu_cores_pending = self._resolve_cores_for_level()
         # Подсказка по числу ядер. Прежний делитель 150000 точек на ядро
         # для сетки в 174 тысячи точек давал рекомендацию «1 ядро» и тут
         # же советовал нагрузку увеличить — совет противоречил сам себе.
@@ -5641,9 +5656,12 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.calc_start_time = time.time()
         self._eta_ema = None
         self._clock_begin()
+        self.live_plot.reset_plot()
         self.session_runner = SessionRunner(self.session)
         self.session_runner.log_signal.connect(self.log_text.append)
         self.session_runner.progress_signal.connect(self.on_calculation_progress)
+        self.session_runner.live_signal.connect(self.live_plot.update_sample)
+        self.log_text.append("Графики невязки, Cl и Cd доступны на вкладке «Ход расчёта SU2».")
         self.session_runner.result_ready.connect(self.add_result)
         self.session_runner.paused_signal.connect(self.on_session_paused)
         self.session_runner.finished_all.connect(self.on_session_finished)

@@ -1096,10 +1096,17 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                           + ("; ".join(_bf_errs)
                              or "модуль mesh.bodyfit_tetgen не найден"))
         if build_body_fitted_grid is not None:
-            report(14, "Телооблекающая сетка (TetGen)")
+            report(14, "Телооблекающая сетка (Gmsh / TetGen)")
+            warnings = []
+
+            def body_log(message):
+                say(message)
+                if "Внимание" in message:
+                    warnings.append(message.strip())
+
             try:
                 _bf = build_body_fitted_grid(
-                    body_meshes, body_min, body_max, margin, log=say,
+                    body_meshes, body_min, body_max, margin, log=body_log,
                     target_edge=h_near)
             except Exception as _e:
                 say(f"Внимание: телооблекающая сетка не построена "
@@ -1152,11 +1159,10 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             # пользователь узнаёт об этом только через десять минут счёта.
             # Поэтому считаем и печатаем явно.
             MESH_DIAGNOSIS["body_fitted"] = False
-            MESH_DIAGNOSIS["reason"] = (_bf_reason or
-                                        "телооблекающая сетка не построена: "
-                                        "тела не слились в замкнутую "
-                                        "поверхность либо грани тела не "
-                                        "восстановились в триангуляции")
+            if not _bf_reason:
+                _bf_reason = " ".join(warnings[-3:]) or "Генератор не вернул сетку и не сообщил причину."
+            MESH_DIAGNOSIS["reason"] = _bf_reason
+            say("Переход на картезианскую сетку. " + _bf_reason)
             if body_thinness:
                 say("Проверка разрешающей способности (шаг у тела "
                     f"{h_near:.4f} м):")

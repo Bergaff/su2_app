@@ -20,6 +20,7 @@ import time
 import shutil
 import subprocess
 from datetime import datetime
+from solver.live import CpuLimit, History, Iterations, output_lines
 from PyQt5.QtCore import QThread, pyqtSignal, QMutex, QWaitCondition
 
 from config.settings import config, MESH_FILE, WORK_DIR_BASE
@@ -524,6 +525,8 @@ class SU2Worker:
         self.progress_cb = progress_cb or (lambda p: None)
         self._stop = False
         self._tail = []
+        self.live_cb = None
+        self.cpu_limit = None
         # === ПАТЧ: гибридный GPU-режим ===================================
         self.compute_device = str(compute_device or "cpu")
         self.gpu_percent = int(gpu_percent or 0)
@@ -559,9 +562,7 @@ class SU2Worker:
     def _build_cmd(self, exe: str) -> tuple:
         """Формирует (cmd, env_overlay) с учётом compute_device/gpu_percent.
 
-        Для compute_device=='cpu' возвращает ту же команду, что и раньше:
-            [mpiexec, '-n', N, exe, 'config.cfg']  (если cores>1 и есть mpiexec)
-            [exe, 'config.cfg']                    (иначе — однопроцессный запуск)
+        CPU: OpenMP (-t N), MPI (mpiexec -n N) или один поток.
 
         Для compute_device=='cpu_gpu':
             mpiexec -n N -gpu 0,1,... exe config.cfg + OMP_TARGET_OFFLOAD=MANDATORY
@@ -609,11 +610,13 @@ class SU2Worker:
 
         # Наличие mpiexec не означает, что SU2 собран с MPI.
         parallel = config.data.get("parallel", "omp")
-        if self.cpu_cores > 1 and parallel == "mpi" and shutil.which(config.mpiexec):
+        if self.cpu_cores > 1 and parallel == "mpi":
             return [config.mpiexec, "-n", str(self.cpu_cores), exe, cfg_path_rel], {"OMP_NUM_THREADS": "1"}, "cpu"
         if self.cpu_cores > 1 and parallel == "omp":
             n = str(self.cpu_cores)
-            return [exe, "-t", n, cfg_path_rel], {"OMP_NUM_THREADS": n}, "cpu"
+            env = {"OMP_NUM_THREADS": n, "OMP_DYNAMIC": "FALSE",
+                   "OMP_WAIT_POLICY": os.environ.get("OMP_WAIT_POLICY", "PASSIVE")}
+            return [exe, "-t", n, cfg_path_rel], env, "cpu"
         return [exe, cfg_path_rel], {"OMP_NUM_THREADS": "1"}, "cpu"
 
     # ------------------------------------------------------------------
@@ -708,6 +711,17 @@ class SU2Worker:
             except Exception:
                 pass
 
+        self.cpu_limit = None
+        if launch_mode == "cpu":
+            if "-n" in cmd:
+                if not shutil.which(cmd[0]):
+                    return self._result(aoa, False, "Не найден mpiexec. Установите MPI или выберите OpenMP.")
+                self.log_cb(f"MPI · запрошено процессов {self.cpu_cores}")
+            elif "-t" in cmd:
+                self.log_cb(f"OpenMP · запрошено потоков {self.cpu_cores}")
+            else:
+                self.log_cb("SU2 · один поток")
+        history = History(self.case_dir)
         try:
             proc = subprocess.Popen(
                 cmd, cwd=self.case_dir,
@@ -717,6 +731,13 @@ class SU2Worker:
                 **hidden_subprocess_kwargs())
         except Exception as e:
             return self._result(aoa, False, f"Не удалось запустить SU2: {e}")
+
+        if "-t" in cmd:
+            try:
+                self.cpu_limit = CpuLimit(proc, self.cpu_cores)
+                self.log_cb(f"Доступно логических CPU для SU2 · {len(self.cpu_limit.allowed)}")
+            except (OSError, AttributeError) as exc:
+                self.log_cb(f"Изменение лимита CPU недоступно ({exc})")
 
         max_iter = 300
         conv_minval = DEFAULT_CONV_MINVAL
@@ -758,20 +779,16 @@ class SU2Worker:
         # === ПАТЧ: для авто-фоллбэка собираем весь вывод ==================
         all_output_lines: list = []
         err_mode = 0
+        monitor = Iterations(max_iter, symmetry_scale(self.case_dir))
         # =================================================================
 
-        while True:
+        for header, line in output_lines(proc, history):
             if self._stop:
                 proc.terminate()
                 return self._result(aoa, False, stopped=True)
-            line = proc.stdout.readline()
-            if not line and proc.poll() is not None:
-                break
             if not line:
-                time.sleep(0.05)
                 continue
-            line = line.rstrip()
-            if line:
+            if not header:
                 self._tail.append(line)
                 if len(self._tail) > 200:
                     self._tail = self._tail[-200:]
@@ -781,11 +798,19 @@ class SU2Worker:
                     all_output_lines = all_output_lines[-1000:]
                 # =========================================================
 
-            show, err_mode = su2_log_gate(line, err_mode)
+            show, err_mode = su2_log_gate(line, err_mode) if not header else (False, err_mode)
             if show:
                 self.log_cb(f"  SU2: {line}")
 
-            parsed = parse_iteration_line(line)
+            sample = monitor.read(line, header)
+            if sample:
+                parsed = sample["it"], sample["rms"]
+                if self.live_cb:
+                    self.live_cb(sample)
+            elif not header and monitor.columns is None:
+                parsed = parse_iteration_line(line)
+            else:
+                parsed = None
             if parsed:
                 it, rms = parsed
                 last_rms = rms
@@ -827,8 +852,13 @@ class SU2Worker:
                             "Попробуйте снизить CFL или сделать сетку грубее.\n\n"
                             f"Хвост лога:\n{self._tail_text()}")
                 self.progress_cb(max(0, min(99, int(round(100.0 * it / max_iter)))))
-                if it % max(max_iter // 4, 1) == 0:
-                    self.log_cb(f"  итерация {it}/{max_iter}, log10(res)={rms:.3f}")
+                if it % 20 == 0 or it >= max_iter - 1:
+                    status = f"  итерация {it}/{max_iter}, log10(res)={rms:.3f}"
+                    if sample and sample["rate"]:
+                        minutes, seconds = divmod(round(sample["eta"]), 60)
+                        status += (f" · {sample['rate']:.2f} ит/с · до лимита точки "
+                                   f"≈{minutes} мин {seconds:02d} с")
+                    self.log_cb(status)
 
         rc = proc.wait()
         self.progress_cb(100)
@@ -910,10 +940,24 @@ class SU2Worker:
 class SessionRunner(QThread):
     log_signal = pyqtSignal(str)
     progress_signal = pyqtSignal(int)          # общий прогресс 0..100
+    live_signal = pyqtSignal(object)
     result_ready = pyqtSignal(object)          # dict результата
     paused_signal = pyqtSignal()
     finished_all = pyqtSignal()
     # Автоконфиг: поток расчёта шлёт запрос, диалог показывается в GUI-потоке
+
+    def change_cpu_limit(self, cores):
+        self.session.cpu_cores = cores
+        queued = f"При следующем запуске SU2 выбрано CPU · {cores}."
+        limit = getattr(self._worker, "cpu_limit", None)
+        if limit is None:
+            return "Текущий запуск без регулировки OpenMP. " + queued
+        try:
+            active = limit.apply(cores)
+        except OSError as exc:
+            return f"Не удалось изменить лимит CPU ({exc}). " + queued
+        return (f"Сейчас доступно логических CPU · {active}, "
+                f"потоков OpenMP при запуске · {limit.threads}. " + queued)
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
@@ -1182,11 +1226,15 @@ class SessionRunner(QThread):
                         log_cb(f"Внимание: Не удалось применить пресет: {e}")
 
                 def _make_worker():
-                    return SU2Worker(
+                    worker = SU2Worker(
                         case_dir, sess.cpu_cores, log_cb, progress_cb,
                         compute_device=compute_device,
                         gpu_percent=gpu_percent,
                     )
+
+                    worker.live_cb = lambda data: self.live_signal.emit(
+                        dict(data, point=idx + 1, total=total, aoa=aoa))
+                    return worker
 
                 self._worker = _make_worker()
                 res = self._worker.run(aoa)
