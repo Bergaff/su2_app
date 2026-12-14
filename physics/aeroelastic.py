@@ -273,6 +273,7 @@ def pk_point(U: float, m: float, x_alpha: float, b: float, I_alpha: float,
                   math.sqrt(max(K_alpha, 1e-9) / max(I_alpha, 1e-12))):
         omega = max(abs(omega), 1e-6)
         g = 0.0
+        converged = False
         for _ in range(n_iter):
             k = omega * b / max(U, 1e-9)
             Ck = theodorsen(k)
@@ -305,9 +306,10 @@ def pk_point(U: float, m: float, x_alpha: float, b: float, I_alpha: float,
             if (abs(omega_new - omega) < tol * max(1.0, omega)
                     and abs(g_new - g) < 1e-9):
                 omega, g = omega_new, g_new
+                converged = True
                 break
             omega, g = omega_new, g_new
-        out.append({"omega": float(omega), "g": float(g),
+        out.append({"converged": converged, "omega": float(omega), "g": float(g),
                     "freq_hz": float(omega / (2.0 * math.pi))})
     return out
 
@@ -363,28 +365,31 @@ def wing_section_properties(span: float, chord_root: float, chord_tip: float,
                             mass_wing: float, t_ratio: float = 0.12,
                             x_ea_ratio: float = 0.45,
                             x_cg_ratio: float = 0.42,
-                            E: float = 71.0e9, G: float = 27.0e9,
+                            E: float = 72.0e9, G: float = 27.0e9,
                             spar_area_frac: float = 0.02) -> Dict[str, float]:
     """Оценка погонных характеристик сечения в корне крыла.
 
     Модель: консоль длиной ``L = span/2`` с эквивалентным
     лонжероном-коробкой высотой ``h = t_ratio·c_root``.
     """
-    span = max(float(span), 1e-6)
-    c_root = max(float(chord_root), 1e-6)
+    if not all(math.isfinite(x) and x > 0 for x in
+               (span, chord_root, chord_tip, mass_wing, t_ratio, E, G, spar_area_frac)):
+        raise ValueError("Задайте положительные массу крыла, размеры и модули упругости.")
+    c_root = float(chord_root)
     L = span / 2.0
     b = c_root / 2.0
-
-    m = max(float(mass_wing), 1e-3) / span          # кг/м
-
-    h_box = max(t_ratio * c_root, 1e-3)
-    A_box = max(spar_area_frac * c_root * h_box, 1e-6)
+    m = mass_wing / span
+    h_box = t_ratio * c_root
+    A_box = spar_area_frac * c_root * h_box
     I_beam = 2.0 * A_box * (h_box / 2.0) ** 2
-    J_tors = 2.0 * (c_root * h_box) ** 2 * (A_box / 4.0) \
-        / max(c_root + h_box, 1e-6)
-
-    K_h = 3.0 * E * I_beam / max(L ** 3, 1e-9)      # Н/м
-    K_alpha = G * J_tors / max(L, 1e-6)             # Н·м/рад
+    # Эквивалентный тонкостенный замкнутый прямоугольник c × h.
+    # Bredt–Batho: J = 4 A² / ∮(ds/t), t = площадь одной полки / c.
+    wall = A_box / c_root
+    J_tors = 2.0 * (c_root * h_box) ** 2 * wall / (c_root + h_box)
+    # Типичное сечение на единицу размаха. Подбираем жёсткости
+    # по первым собственным частотам однородной заделанной консоли.
+    K_h = 1.8751040687 ** 4 * E * I_beam / L ** 4
+    K_alpha = (math.pi / 2) ** 2 * G * J_tors / L ** 2
 
     x_alpha = 2.0 * (float(x_cg_ratio) - float(x_ea_ratio))
     r_gyr = 0.25 * c_root
@@ -398,7 +403,7 @@ def wing_section_properties(span: float, chord_root: float, chord_tip: float,
     return {
         "b": b, "chord": c_root, "e": e,
         "m": m, "I_alpha": I_alpha, "x_alpha": x_alpha,
-        "K_h": K_h, "K_alpha": K_alpha,
+        "K_h": K_h, "K_alpha": K_alpha, "EI": E * I_beam, "GJ": G * J_tors,
         "omega_h": omega_h, "omega_alpha": omega_alpha,
         "span": span, "half_span": L,
         "a": a_from_e(e, c_root),
@@ -412,12 +417,17 @@ def flutter_assessment(span: float, chord_root: float, chord_tip: float,
                        x_cg_ratio: float = 0.42,
                        safety_factor: float = 1.15,
                        V_max_scan: Optional[float] = None,
+                       sound_speed: float = 340.3,
                        **prop_kw) -> Dict[str, object]:
     """Полная оценка аэроупругости крыла (V_F, V_D, запасы, вердикт)."""
     props = wing_section_properties(span, chord_root, chord_tip, mass_wing,
                                     t_ratio=t_ratio, x_ea_ratio=x_ea_ratio,
                                     x_cg_ratio=x_cg_ratio, **prop_kw)
-    v_ref = float(V_dive) if V_dive else float(V_cruise)
+    v_ref = float(V_dive) if V_dive else 1.4 * float(V_cruise)
+    if not all(math.isfinite(x) and x > 0 for x in (rho, V_cruise, v_ref, sound_speed, safety_factor)):
+        raise ValueError("Проверьте плотность, скорости и требуемый запас.")
+    if v_ref < V_cruise:
+        raise ValueError("Vd < Vc. Проверьте скорость пикирования.")
     scan_max = float(V_max_scan) if V_max_scan else max(4.0 * v_ref, 200.0)
 
     v_f, diag = flutter_speed(
@@ -428,19 +438,34 @@ def flutter_assessment(span: float, chord_root: float, chord_tip: float,
     )
     v_d = divergence_speed(props["K_alpha"], props["chord"], props["e"], rho)
 
-    v_crit = min([x for x in (v_f, v_d) if x is not None], default=None)
-    margin = (v_crit / v_ref) if (v_crit and v_ref > 0) else None
-    ok = bool(margin is not None and margin >= safety_factor)
+    candidate = min((x for x in (v_f, v_d) if x is not None), default=None)
+    limit = min(scan_max, .3 * sound_speed)
+    # Значение дивергенции за пределами поиска не исключает более ранний флаттер.
+    v_crit = None
+    if candidate and candidate <= limit and diag and diag[0]["g"] < 0:
+        for point in diag:
+            if not all(mode["converged"] for mode in point["modes"]):
+                break
+            if point["V"] >= candidate:
+                v_crit = candidate
+                break
+    margin = v_crit / v_ref if v_crit else None
+    ok = margin is not None and margin >= safety_factor
+    if margin is None:
+        verdict = "Запас не подтверждён. Проверьте сходимость, диапазон поиска и сжимаемость."
+    elif ok:
+        verdict = "Требуемое отношение скоростей достигнуто в модели типичного сечения."
+    else:
+        verdict = "ТРЕБУЕТСЯ ПРОВЕРКА: критическая скорость ниже допуска"
 
     return {
         "props": props, "V_F": v_f, "V_D": v_d, "V_crit": v_crit,
         "V_ref": v_ref, "margin": margin, "safety_factor": safety_factor,
-        "ok": ok,
+        "ok": ok, "scan_max": scan_max, "limit": limit, "V_cruise": V_cruise,
         "omega_h_hz": props["omega_h"] / (2 * math.pi),
         "omega_alpha_hz": props["omega_alpha"] / (2 * math.pi),
         "vg_diagram": diag,
-        "verdict": ("Аэроупругая устойчивость обеспечена" if ok else
-                    "ТРЕБУЕТСЯ ПРОВЕРКА: критическая скорость ниже допуска"),
+        "verdict": verdict,
     }
 
 
@@ -458,10 +483,18 @@ def format_report(res: Dict[str, object]) -> str:
         f"Скорость дивергенции: {_fmt(res.get('V_D'), 'м/с')}",
         f"Критическая скорость: {_fmt(res.get('V_crit'), 'м/с')}",
         f"Опорная скорость    : {_fmt(res.get('V_ref'), 'м/с')}",
-        f"Запас               : {_fmt(res.get('margin'), '', 2)}×"
+        f"Запас               : {_fmt(res.get('margin'), '×', 2)}"
         f" (требуется ≥ {res.get('safety_factor')}×)",
         f"Вердикт             : {res.get('verdict')}",
     ]
+    if "inputs" in res:
+        data = res["inputs"]
+        lines.extend([res["source"], f"Крыло {data['mass_wing']:.2f} кг, размах {data['span']:.3f} м, "
+                      f"t/c={data['t_ratio']:.3f}, Vc={data['V_cruise']:.1f} м/с, ρ={data['rho']:.4f} кг/м³",
+                      f"EI={res['props']['EI']:.4g} Н·м², GJ={res['props']['GJ']:.4g} Н·м²"])
+    if "scan_max" in res:
+        lines.append(f"Поиск до {res['scan_max']:.1f} м/с. Для оценки запаса учитываем "
+                     f"скорости до {res['limit']:.1f} м/с (поиск и M ≤ 0,3).")
     if res.get("V_F") is None:
         lines.append("Флатер в просканированном диапазоне скоростей не найден.")
     return "\n".join(lines)

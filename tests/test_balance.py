@@ -202,6 +202,8 @@ win.all_results = [
 win.w_span, win.w_chord_root, win.w_chord_tip = (QDoubleSpinBox(),
                                                  QDoubleSpinBox(),
                                                  QDoubleSpinBox())
+win.w_span.setValue(2)
+win.w_chord_root.setValue(1)
 win.w_pos_x = QDoubleSpinBox()
 win.w_pos_y, win.w_pos_z = QDoubleSpinBox(), QDoubleSpinBox()
 win.w_sweep = QDoubleSpinBox()
@@ -290,7 +292,7 @@ case = structural_assessment(span=9.02, chord_root=1.44, mass_aircraft=1200,
                              mass_wing=600, n_limit=3.8)
 assert abs(case["M_root"] / case["M_analytic"] - .5) < 1e-8
 assert "Эллипс без разгрузки" in format_strength(case)
-assert "по двум консолям" in format_strength(case)
+assert "одной консоли" in format_strength(case)
 win.run_structural_check()
 assert "поле «Масса ЛА»" in st_w["out"].toPlainText()
 st_w["mass_wing"].setValue(1200)

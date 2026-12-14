@@ -586,6 +586,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.worker = None
         self.sweep_worker = None
         self.opt_worker = None
+        self._last_aeroelastic = None
         self.session = None
         self.session_runner = None
         self.current_selected_body_index = -1
@@ -1870,6 +1871,17 @@ class MainWindow(QMainWindow, ResultsMixin):
             on_report=self.export_analysis_report,
             on_csv=self.export_polar_csv)
         self.settings_stack.addWidget(self.page_specials)
+        self.mb_w["table"].itemChanged.connect(self._balance_changed)
+        self.mb_w["table"].model().rowsRemoved.connect(self._balance_changed)
+        self.mb_w["cm_de"].valueChanged.connect(self._balance_changed)
+        for group in (self.st_w, self.ae_w):
+            for field in group.values():
+                if isinstance(field, QDoubleSpinBox):
+                    field.valueChanged.connect(self._loads_changed)
+                elif isinstance(field, QCheckBox):
+                    field.toggled.connect(self._loads_changed)
+                elif isinstance(field, QComboBox):
+                    field.currentIndexChanged.connect(self._loads_changed)
         # Корневые узлы дерева показывают поясняющий текст, а не поля:
         # настройки живут в дочерних узлах, дублировать их кнопками здесь
         # незачем. Кнопки перехода стоят в самом низу страницы.
@@ -2223,6 +2235,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.update_isa()
 
     def apply_flight_conditions(self):
+        if getattr(self, "ae_w", None):
+            self._loads_changed()
         self.flight.speed_m_s = float(self.input_speed.value())
         self.flight.altitude_m = float(self.input_alt.value())
         self.flight.aoa_deg = float(self.input_aoa.value())
@@ -3191,11 +3205,14 @@ class MainWindow(QMainWindow, ResultsMixin):
             # загрузки проекта комбо-бокс снова показывал выбранное.
             "solver": self.get_solver() if hasattr(self, "combo_solver") else "EULER",
             # === Конструктивный анализ (массы/центровка/прочность/АУ) ===
-            "balance_items": self._balance_items()
+            "balance_items": self._balance_items(strict=True)
             if getattr(self, "mb_w", None) else [],
             "balance_cm_de": (self.mb_w["cm_de"].value()
                               if getattr(self, "mb_w", None) else 0.015),
             "structural_params": {
+                "fill_from_model": self.st_w["fill_from_model"].isChecked(),
+                "span": self.st_w["span"].value(),
+                "chord_root": self.st_w["chord_root"].value(),
                 "mass_aircraft": self.st_w["mass_aircraft"].value(),
                 "mass_wing": self.st_w["mass_wing"].value(),
                 "mass_from_balance": self.st_w["mass_from_balance"].isChecked(),
@@ -3213,6 +3230,8 @@ class MainWindow(QMainWindow, ResultsMixin):
             "run_history": self.run_history,
             "selected_mode": self.mode_box.currentIndex(),
             "aeroelastic_params": {
+                "fill_from_model": self.ae_w["fill_from_model"].isChecked(),
+                **{k: self.ae_w[k].value() for k in ("span", "chord_root", "chord_tip", "rho", "v_cruise")},
                 "mass_wing": self.ae_w["mass_wing"].value(),
                 "x_ea_ratio": self.ae_w["x_ea_ratio"].value(),
                 "x_cg_ratio": self.ae_w["x_cg_ratio"].value(),
@@ -3223,11 +3242,19 @@ class MainWindow(QMainWindow, ResultsMixin):
         }
         return data
 
+    def _report_span(self):
+        if self.ae_w.get("fill_from_model") and self.ae_w["fill_from_model"].isChecked():
+            if not self.st_w["fill_from_model"].isChecked():
+                return self.st_w["span"].value()
+            geo = self._wing_geometry_ref()
+            return geo["span"] if geo else self.w_span.value()
+        return self.ae_w["span"].value()
+
     def _report_params(self):
         return {
             "project_name": self.sp_w["project_name"].text(),
             "template": self.sp_w["template"].currentText(),
-            "span": self.ae_w["span"].value(),
+            "span": self._report_span(),
             **{key: self.sp_w[key].value() for key in ("weight", "rho", "s_ref", "mach")},
         }
 
@@ -3380,6 +3407,9 @@ class MainWindow(QMainWindow, ResultsMixin):
         sp = data.get("structural_params") or {}
         if sp and hasattr(self, "st_w"):
             try:
+                self.st_w["fill_from_model"].setChecked(bool(sp.get("fill_from_model", True)))
+                self.st_w["span"].setValue(float(sp.get("span", 15)))
+                self.st_w["chord_root"].setValue(float(sp.get("chord_root", 1.5)))
                 self.st_w["mass_aircraft"].setValue(
                     float(sp.get("mass_aircraft", 1200.0)))
                 self.st_w["mass_wing"].setValue(
@@ -3405,6 +3435,9 @@ class MainWindow(QMainWindow, ResultsMixin):
         ap = data.get("aeroelastic_params") or {}
         if ap and hasattr(self, "ae_w"):
             try:
+                self.ae_w["fill_from_model"].setChecked(bool(ap.get("fill_from_model", True)))
+                for key, default in (("chord_root", 1.5), ("chord_tip", .7), ("rho", 1.225), ("v_cruise", 120)):
+                    self.ae_w[key].setValue(float(ap.get(key, default)))
                 self.ae_w["mass_wing"].setValue(
                     float(ap.get("mass_wing", 600.0)))
                 self.ae_w["x_ea_ratio"].setValue(
@@ -3533,6 +3566,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         if 0 <= index < self.mode_box.count():
             self.mode_box.setCurrentIndex(index)
         self._restore_report_params(data.get("report_params") or {})
+        if "span" in ap:
+            self.ae_w["span"].setValue(float(ap["span"]))
         self._last_balance_mass = 0.0
         self.invalidate_mesh("загружен проект")
 
@@ -5008,6 +5043,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         return True
 
     def invalidate_mesh(self, reason="геометрия изменена"):
+        if getattr(self, "mb_w", None):
+            self._balance_changed()
         self.mesh_ready = False
         if hasattr(self, "btn_run"):
             self.btn_run.setEnabled(False)
@@ -7364,85 +7401,100 @@ class MainWindow(QMainWindow, ResultsMixin):
     # =============================================================
     # АЭРОУПРУГОСТЬ (ТЗ, средний приоритет)
     # =============================================================
-    def _aeroelastic_inputs(self) -> dict:
-        """Параметры для оценки аэроупругости; при флажке — из модели.
+    @staticmethod
+    def _show_linked_values(group, values):
+        for key, label in group.items():
+            if key.endswith("_auto"):
+                name = key[:-5]
+                label.setText(f"{values[name]:.5g}{group[name].suffix()}" if name in values else "Авто")
 
-        Приоритет источника размеров: (1) mesh тела с ролью «крыло»
-        (wing_reference_from_pv — реальная геометрия, в т.ч. импортная),
-        (2) спинбоксы генератора крыла, (3) поля страницы. Условия
-        полёта (ρ, V) берутся текущие, со вкладки полёта: ρ по высоте
-        через МСА, V_dive = 1.4·V, если оставлена «= крейсерская».
-        """
-        w = self.ae_w
-        span = w["span"].value()
-        chord_root = w["chord_root"].value()
-        chord_tip = w["chord_tip"].value()
-        if w["fill_from_model"].isChecked():
-            geo = self._wing_geometry_ref()
-            if geo:
-                span = geo["span"]
-                chord_root = geo["chord_root"]
-                chord_tip = geo["chord_tip"]
+    def _loads_changed(self, *_):
+        self._last_structural = self._last_aeroelastic = None
+        for group in (self.st_w, self.ae_w):
+            self._show_linked_values(group, {})
+            if group["out"].toPlainText():
+                group["out"].clear()
+
+    def _balance_changed(self, *_):
+        self._last_balance = None
+        self._last_balance_mass = 0.0
+        self.mb_w["out"].clear()
+        self._loads_changed()
+
+    def _analysis_masses(self):
+        """Единый выбор масс. Ручные значения сохраняем для отключения связи."""
+        w = self.st_w
+        total, wing = w["mass_aircraft"].value(), w["mass_wing"].value()
+        source = "Масса ЛА и крыла заданы вручную."
+        incomplete = False
+        if w["mass_from_balance"].isChecked():
+            items = self._balance_items(strict=True)
+            incomplete = not items or any(row["mass"] == 0 for row in items)
+            measured = sum(row["mass"] for row in items)
+            if measured <= 0:
+                source = "Балансировка без массы. Использовано поле «Масса ЛА» и масса крыла из прочности."
             else:
-                # Фолбэк: встроенный генератор крыла (прежнее поведение)
-                try:
-                    span = float(self.w_span.value())
-                    chord_root = float(self.w_chord_root.value())
-                    chord_tip = float(self.w_chord_tip.value())
-                except Exception:
-                    pass
-            w["span"].setValue(span)
-            w["chord_root"].setValue(chord_root)
-            w["chord_tip"].setValue(chord_tip)
-        v_cruise = w["v_cruise"].value()
-        if w["fill_from_model"].isChecked() and self.flight.speed_m_s > 1.0:
-            v_cruise = float(self.flight.speed_m_s)
-            w["v_cruise"].setValue(v_cruise)
-        v_dive = w["v_dive"].value()
-        if w["fill_from_model"].isChecked() and v_dive <= 0:
-            v_dive = 1.4 * v_cruise
-            w["v_dive"].setValue(v_dive)
-        rho = w["rho"].value()
-        if w["fill_from_model"].isChecked():
-            try:
-                rho = float(isa_atmosphere(self.flight.altitude_m)[2])
-                w["rho"].setValue(rho)
-            except Exception:
-                pass
-        mass_wing = w["mass_wing"].value()
-        if (w["fill_from_model"].isChecked()
-                and getattr(self, "_last_balance_mass", 0.0) > 0.0):
-            # Масса крыла из таблицы баланса: компонент с ролью «крыло»,
-            # иначе половина полной массы как оценка сверху.
-            _bw = 0.0
-            _rows = self._balance_items()
-            _wing_body = next((b for b in self.bodies
-                               if b["role"] == "wing"), None)
-            _wing_name = (_wing_body or {}).get("name", "")
-            for _it in _rows:
-                if _wing_name and _it["name"] == _wing_name:
-                    _bw = _it["mass"]
-                    break
-            if _bw <= 0.0:
-                _bw = 0.5 * float(self._last_balance_mass)
-            if _bw > 0.0:
-                mass_wing = _bw
-                w["mass_wing"].setValue(mass_wing)
-        return {"span": span, "chord_root": chord_root,
-                "chord_tip": chord_tip, "mass_wing": mass_wing,
-                "rho": rho, "V_cruise": v_cruise,
-                "V_dive": (v_dive if v_dive > 0 else None),
-                "t_ratio": w["t_ratio"].value(),
-                "x_ea_ratio": w["x_ea_ratio"].value(),
-                "x_cg_ratio": w["x_cg_ratio"].value(),
-                "safety_factor": w["safety"].value()}
+                total = measured
+                names = [b["name"] for b in self.bodies if b.get("role") == "wing"]
+                matched = [row for row in items if row["name"] in names]
+                if (names and len(names) == len(set(names)) == len(matched)
+                        and {row["name"] for row in matched} == set(names)
+                        and all(row["mass"] > 0 for row in matched)):
+                    wing = sum(row["mass"] for row in matched)
+                    source = "Масса ЛА и крыла из балансировки."
+                else:
+                    source = "Масса ЛА из балансировки. Проверьте ручную массу крыла в прочности."
+                if any(row["mass"] == 0 for row in items):
+                    source += " В ведомости есть нулевые массы."
+        return total, wing, source, incomplete
 
-    def _aeroelastic_result(self) -> dict:
+    def _analysis_speeds(self):
+        w = self.ae_w
+        linked = "fill_from_model" not in w or w["fill_from_model"].isChecked()
+        cruise = self.flight.speed_m_s if linked else w["v_cruise"].value()
+        rho = isa_atmosphere(self.flight.altitude_m)[2] if linked else w["rho"].value()
+        dive = w["v_dive"].value() or 1.4 * cruise
+        return cruise, dive, rho
+
+    def _aeroelastic_inputs(self):
+        w = self.ae_w
+        linked = w["fill_from_model"].isChecked()
+        vc, vd, rho = self._analysis_speeds()
+        params = {k: w[k].value() for k in ("span", "chord_root", "chord_tip",
+                                           "mass_wing", "t_ratio", "x_ea_ratio", "x_cg_ratio")}
+        if linked:
+            geo = self._wing_geometry_ref()
+            for key, field in (("span", self.w_span), ("chord_root", self.w_chord_root),
+                               ("chord_tip", self.w_chord_tip)):
+                params[key] = geo[key] if geo else field.value()
+            if not self.st_w["fill_from_model"].isChecked():
+                params.update(span=self.st_w["span"].value(),
+                              chord_root=self.st_w["chord_root"].value())
+            total, wing, _, _ = self._analysis_masses()
+            if wing >= total:
+                raise ValueError("Масса крыла должна быть меньше полной массы ЛА.")
+            params.update(mass_wing=wing, t_ratio=self.st_w["t_ratio"].value(),
+                          spar_area_frac=self.st_w["cap_frac"].value())
+        params.update(rho=rho, V_cruise=vc, V_dive=vd, safety_factor=w["safety"].value(),
+                      sound_speed=isa_atmosphere(self.flight.altitude_m)[3])
+        return params
+
+    def _aeroelastic_result(self):
         from physics import aeroelastic as AE
-        return AE.flutter_assessment(**self._aeroelastic_inputs())
+        inputs = self._aeroelastic_inputs()
+        result = AE.flutter_assessment(**inputs)
+        result["inputs"] = inputs
+        if self.ae_w["fill_from_model"].isChecked():
+            _, _, result["source"], incomplete = self._analysis_masses()
+            if incomplete and result["ok"]:
+                result.update(ok=False, verdict="Запас не подтверждён. Проверьте ведомость масс.")
+        else:
+            result["source"] = "Независимые ручные параметры сечения."
+        return result
 
     def run_aeroelastic_check(self):
         """Оценка флатера и дивергенции; результат — в панель и лог."""
+        self._last_aeroelastic = None
         try:
             from physics import aeroelastic as AE
             res = self._aeroelastic_result()
@@ -7450,18 +7502,15 @@ class MainWindow(QMainWindow, ResultsMixin):
             self.ae_w["out"].setText(f"Внимание: Не удалось выполнить оценку: {e}")
             self.log_text.append(f"Внимание: Аэроупругость: {e}")
             return
+        inputs = res["inputs"]
+        self._show_linked_values(self.ae_w, dict(inputs, v_cruise=inputs["V_cruise"]))
         p = res["props"]
-        sound_speed = isa_atmosphere(self.flight.altitude_m)[3]
-        if res.get("V_crit") and res["V_crit"] >= 0.3 * sound_speed:
-            warning = (f"При критической скорости M ≈ {res['V_crit'] / sound_speed:.2f} "
-                       "по МСА. Проверьте влияние сжимаемости. Запас не подтверждён.")
-            res = dict(res, verdict=warning if res["ok"] else res["verdict"] + " " + warning)
         text = AE.format_report(res) + (
             "\n\nИсходные данные:\n"
             f"  размах {p['span']:.2f} м, полу-хорда b = {p['b']:.3f} м, "
             f"e = {p['e']:.3f} м\n"
-            f"  погонная масса {p['m']:.2f} кг/м, K_h = {p['K_h']:.4g} Н/м, "
-            f"K_alpha = {p['K_alpha']:.4g} Н·м/рад\n"
+            f"  погонная масса {p['m']:.2f} кг/м, K_h = {p['K_h']:.4g} Н/м², "
+            f"K_alpha = {p['K_alpha']:.4g} Н/рад\n"
             f"  x_alpha = {p['x_alpha']:+.3f}, I_alpha = {p['I_alpha']:.4g} "
             f"кг·м²/м\n"
             "\nМетод: типичное сечение (изгиб + кручение), аэродинамика "
@@ -7478,14 +7527,10 @@ class MainWindow(QMainWindow, ResultsMixin):
 
     def plot_vg_diagram(self):
         """V-g диаграмма на вкладке «2D Аэро Графики» (левая ось)."""
-        res = getattr(self, "_last_aeroelastic", None)
+        self.run_aeroelastic_check()
+        res = self._last_aeroelastic
         if not res:
-            try:
-                res = self._aeroelastic_result()
-            except Exception as e:
-                self.ae_w["out"].setText(f"Внимание: {e}")
-                return
-            self._last_aeroelastic = res
+            return
         diag = res.get("vg_diagram") or []
         if not diag:
             self.ae_w["out"].setText("Внимание: Нет данных V-g диаграммы")
@@ -7504,7 +7549,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                     label=f"мода {i + 1} (f₀={pts[0][2]:.1f} Гц)")
         ax.axvline(0.0, color="k", lw=0.8, ls="--")
         if res.get("V_F"):
-            ax.axvline(float(res["V_F"]), color="r", lw=1.3,
+            ax.axhline(float(res["V_F"]), color="r", lw=1.3,
                        label=f"V_F={float(res['V_F']):.1f} м/с")
         ax.set_title("V-g диаграмма (g>0 — нарастание колебаний)", fontsize=9,
                      fontweight="bold", color="#22384A")
@@ -7529,40 +7574,25 @@ class MainWindow(QMainWindow, ResultsMixin):
             # dict.get — чтобы фейковые окна тестов без новых полей не
             # падали: отсутствие чекбокса = старое поведение.
             if w.get("fill_from_model") and w["fill_from_model"].isChecked():
-                # Размеры из реальной геометрии (крыло-тело), фолбэк —
-                # RefData по размаху, затем поля страницы.
+                # При отсутствии геометрии оба модуля используют генератор.
                 geo = self._wing_geometry_ref()
-                if geo:
-                    span = geo["span"]
-                    chord = geo["chord_root"]
-                    w["span"].setValue(span)
-                    w["chord_root"].setValue(chord)
-                else:
-                    try:
-                        span = float(self.calculate_reference_data()[1]) / \
-                            max(chord, 1e-9)
-                    except Exception:
-                        pass
-            if (w.get("mass_from_balance")
-                    and w["mass_from_balance"].isChecked()
-                    and getattr(self, "_last_balance_mass", 0.0) > 1.0):
-                w["mass_aircraft"].setValue(float(self._last_balance_mass))
-            if w["mass_wing"].value() >= w["mass_aircraft"].value():
-                raise ValueError("Масса крыла должна быть меньше полной массы ЛА.")
+                span = geo["span"] if geo else self.w_span.value()
+                chord = geo["chord_root"] if geo else self.w_chord_root.value()
+            total, wing, source, incomplete = self._analysis_masses()
             cap_area = (w["cap_frac"].value() * chord
                         * max(w["t_ratio"].value() * chord, 1e-6))
             res = ST.structural_assessment(
                 span=span, chord_root=chord,
-                mass_aircraft=w["mass_aircraft"].value(),
-                mass_wing=w["mass_wing"].value(),
+                mass_aircraft=total, mass_wing=wing,
                 n_limit=w["n_limit"].value(), dist=w["dist"].currentText(),
                 t_ratio=w["t_ratio"].value(), cap_area=cap_area,
                 sigma_allow=w["sigma_allow"].value(),
                 safety_factor=w["sf"].value())
+            res["source"] = source
+            if incomplete and res["ok"]:
+                res.update(ok=False, verdict="Предварительная оценка. Заполните ведомость или выберите ручные массы.")
+            self._show_linked_values(w, res)
             text = ST.format_report(res)
-            if (w.get("mass_from_balance") and w["mass_from_balance"].isChecked()
-                    and getattr(self, "_last_balance_mass", 0.0) <= 1.0):
-                text += "\nМасса не получена из балансировки. Проверьте поле «Масса ЛА»."
         except Exception as e:
             w["out"].setText(f"Внимание: Не удалось выполнить расчёт: {e}")
             return
@@ -7628,7 +7658,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             f"Балансировка: компонентов из модели — {t.rowCount()}; "
             "заполните массы (и уточните ЦМ при необходимости).")
 
-    def _balance_items(self) -> list:
+    def _balance_items(self, strict=False) -> list:
         """Таблица баланса → список для physics.balance."""
         t = self.mb_w["table"]
         items = []
@@ -7637,12 +7667,13 @@ class MainWindow(QMainWindow, ResultsMixin):
                 it = t.item(row, c)
                 return it.text().strip() if it else ""
             try:
-                mass = float(_v(1))
+                mass = float((_v(1) or "0").replace(",", "."))
+                pos = tuple(float(_v(c).replace(",", ".")) for c in (2, 3, 4))
+                if mass < 0 or not all(math.isfinite(x) for x in (mass, *pos)):
+                    raise ValueError
             except ValueError:
-                mass = 0.0
-            try:
-                pos = (float(_v(2)), float(_v(3)), float(_v(4)))
-            except ValueError:
+                if strict and any(_v(c) for c in range(5)):
+                    raise ValueError(f"Строка {r+1}: проверьте массу и координаты X, Y, Z.")
                 continue
             items.append({"name": _v(0), "mass": mass, "position": pos})
         return items
@@ -7651,7 +7682,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         """Полная центровка + устойчивость + балансировка."""
         from physics.balance import balance_assessment, format_report
         try:
-            items = self._balance_items()
+            items = self._balance_items(strict=True)
             ref = self.calculate_reference_data()  # (Lref, Sref, ox, oy, oz)
             mac = max(float(ref[0]), 1e-9)
             x_le_mac = float(ref[2]) - 0.25 * mac
@@ -7675,9 +7706,13 @@ class MainWindow(QMainWindow, ResultsMixin):
         self._last_balance = res
         m = float(res.get("m_total") or 0.0)
         self._last_balance_mass = m
-        if m > 0:
-            if self.st_w["mass_from_balance"].isChecked():
-                self.st_w["mass_aircraft"].setValue(m)
+        if m >= 1 and self.st_w["mass_from_balance"].isChecked():
+            self.st_w["mass_aircraft"].setValue(m)
+            if "sp_w" in vars(self):
+                self.sp_w["weight"].setValue(m)
+            _, wing, source, _ = self._analysis_masses()
+            self.st_w["mass_wing"].setValue(wing)
+            self.log_text.append(source)
         sm = res.get("sm")
         self.log_text.append(
             "Балансировка: масса %.1f кг, SM %s"
@@ -7689,11 +7724,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         from physics.structural import vn_diagram
         w = self.st_w
         try:
-            if (w["mass_from_balance"].isChecked()
-                    and getattr(self, "_last_balance_mass", 0.0) > 1.0):
-                mass = float(self._last_balance_mass)
-            else:
-                mass = w["mass_aircraft"].value()
+            mass, _, mass_source, incomplete = self._analysis_masses()
             s_ref = 0.0
             span = w["span"].value()
             mean_chord = None
@@ -7702,9 +7733,9 @@ class MainWindow(QMainWindow, ResultsMixin):
                 if geo:
                     span = geo["span"]
                     s_ref = geo["s_ref"]
-                    w["span"].setValue(span)
                     mean_chord = geo["mac"]
-                    w["chord_root"].setValue(geo["chord_root"])
+                else:
+                    span = self.w_span.value()
             if s_ref <= 0:
                 s_ref = float(self.calculate_reference_data()[1])
             # CL_max / CL_alpha: из полей (0 = авто → из поляры расчётов)
@@ -7730,12 +7761,9 @@ class MainWindow(QMainWindow, ResultsMixin):
                         notes.append("Максимум Cl на границе диапазона. Срыв не подтверждён.")
             if not all(math.isfinite(x) and x > 0 for x in (cl_max, cl_alpha)):
                 raise ValueError("Проверьте поляру. Нужны положительные CL_max и CLα.")
-            if getattr(self, "_last_balance_mass", 0.0) <= 1.0 and w["mass_from_balance"].isChecked():
-                notes.append("Балансировка без массы. Использовано поле «Масса ЛА».")
-            v_c = max(self.flight.speed_m_s, 1.0)
-            v_d_field = self.ae_w["v_dive"].value()
-            v_d = v_d_field if v_d_field > 0 else 1.4 * v_c
-            rho = isa_atmosphere(self.flight.altitude_m)[2]
+            if incomplete:
+                notes.append("Проверьте полноту ведомости масс.")
+            v_c, v_d, rho = self._analysis_speeds()
             vnd = vn_diagram(mass_kg=mass, s_ref=s_ref, cl_max=cl_max,
                              cl_alpha_per_rad=cl_alpha, v_cruise=v_c,
                              v_dive=v_d, n_limit=w["n_limit"].value(),
@@ -7755,10 +7783,12 @@ class MainWindow(QMainWindow, ResultsMixin):
                   "срыв (низ)": ("#1f77b4", 1.6, "-"),
                   "ограничение": ("#2E6B45", 1.6, "-"),
                   "порывы": ("#9B2C2C", 1.4, "--")}
+        gust_label = False
         for label, pts in vnd["curves"]:
             c, lw, ls = styles.get(label, ("#666", 1.0, ":"))
             ax.plot([p[0] for p in pts], [p[1] for p in pts], ls,
-                    color=c, lw=lw, label=label)
+                    color=c, lw=lw, label="_nolegend_" if label == "порывы" and gust_label else label)
+            gust_label |= label == "порывы"
         ax.axhline(1.0, color="k", lw=0.6, ls=":")
         ax.axvline(vnd["v_stall"], color="#888", lw=0.8, ls=":")
         ax.set_title("V-n диаграмма (манёвр + порыв, K_g=%.2f)"
@@ -7779,8 +7809,9 @@ class MainWindow(QMainWindow, ResultsMixin):
             notes.append("Vs > Vc. На крейсерской скорости не хватает подъёмной силы для 1 g.")
         if vnd["v_a"] > v_d:
             notes.append("Va > Vd. Проверьте скорости и CL_max.")
-        if v_d < v_c:
-            notes.append("Задано Vd < Vc. В графике Vd ограничена снизу значением Vc.")
+        gust_min = min(g["n_neg"] for g in vnd["gust_points"])
+        if gust_min < vnd["n_min"]:
+            notes.append("Отрицательный порыв выходит за нижний предел. Проверьте обратный изгиб.")
         if notes:
             sizing = "Расчётный случай для прочности требует проверки исходных данных."
         else:
@@ -7797,6 +7828,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             f"K_g={vnd['k_g']:.2f}, U={vnd['gust_u']:.1f} м/с\n"
             f"Масса {vnd['mass']:.1f} кг, S={vnd['s_ref']:.2f} м², "
             f"CL_max={vnd['cl_max']:.2f}, CLα={vnd['cl_alpha']:.2f} 1/рад\n"
+            f"{mass_source}\nПорывы от 1 g · {gust_min:.2f} … {_n_gust:.2f} g\n"
             f"Источники · CL_max — {sources[0]}, CLα — {sources[1]}\n"
             + "".join("Внимание: " + note + "\n" for note in notes)
             + sizing + "\nКрасный пунктир показывает оценку порывов при Vc и Vd. "
@@ -7838,7 +7870,7 @@ class MainWindow(QMainWindow, ResultsMixin):
 
     def _aspect_ratio_from_ui(self) -> float:
         """Удлинение крыла: размах² / площадь."""
-        span = float(self.sp_w["s_ref"].value() and self.ae_w["span"].value())
+        span = self._report_span()
         s_ref = float(self.sp_w["s_ref"].value())
         if s_ref > 0 and span > 0:
             return span * span / s_ref
@@ -7952,7 +7984,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                                     "Вес, кгс": self.sp_w["weight"].value(),
                                     "Плотность, кг/м³": self.sp_w["rho"].value(),
                                     "Площадь, м²": self.sp_w["s_ref"].value(),
-                                    "Размах, м": self.ae_w["span"].value()},
+                                    "Размах, м": self._report_span()},
                       weight_n=self.sp_w["weight"].value() * 9.80665,
                       rho=self.sp_w["rho"].value(),
                       s_ref=self.sp_w["s_ref"].value(),

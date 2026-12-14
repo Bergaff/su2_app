@@ -54,9 +54,7 @@ def tip_deflection(L_total: float, span: float, EI: float,
     Изгибная жёсткость эквивалентного лонжерона постоянна по размаху:
     ``EI = E · (2·A_cap) · (h/2)²`` (две полки на ±h/2). Интегрирование
     двукратным трапецеидальным правилом на сетке η∈[0,1]:
-    M(η) → κ=M/EI → θ=∫κ → δ=∫θ. Трапеции для консоли с максимумом
-    нагрузки в корне занижают прогиб на ~3% — в безопасную сторону
-    несущественно, оценка порядковая.
+    M(η) → κ=M/EI → θ=∫κ → δ=∫θ. Точность интегрирования зависит от числа узлов.
 
     Возвращает прогиб конца, м (положительный вниз-вверх не различаем).
     """
@@ -131,7 +129,8 @@ def root_forces(L_total: float, span: float, mass_wing: float = 0.0,
     ``mass_wing`` — масса крыла, кг (разгружает корень);
     ``n_load``    — перегрузка, с которой считается вес конструкции.
 
-    Возвращает ``{"Q": Н, "M": Н·м, "M_analytic": Н·м, "q_root": Н/м}``.
+    Q, M и M_analytic сохраняют прежнюю нормировку на обе консоли.
+    Для расчёта сечения используйте Q_panel, M_panel и M_panel_unloaded.
     """
     s = max(float(span), 1e-9) / 2.0
     shape_i, shape_m = _shape_integral(s, dist)
@@ -150,6 +149,8 @@ def root_forces(L_total: float, span: float, mass_wing: float = 0.0,
         str(dist).lower().startswith("ell") else float("nan")
 
     return {"Q": float(Q), "M": float(M), "M_analytic": float(M_analytic),
+            "Q_panel": Q / 2, "M_panel": M / 2,
+            "M_panel_unloaded": L_total * s * shape_m / (2 * shape_i),
             "q_root": float(q_root), "half_span": s}
 
 
@@ -199,7 +200,7 @@ def wing_structural_mass(cap_area: float, span: float, chord_root: float,
     m_caps = 2.0 * cap_area * 0.6 * s * RHO_ALUMINUM
     m_web = h * max(web_thickness, 1e-6) * s * RHO_ALUMINUM
     m_skin = 0.02 * chord_root * 0.0015 * s * 2.0 * RHO_ALUMINUM
-    return float((m_caps + m_web + m_skin) * rib_factor)
+    return float(2 * (m_caps + m_web + m_skin) * rib_factor)
 
 
 # ---------------------------------------------------------------------------
@@ -220,37 +221,42 @@ def vn_diagram(mass_kg: float, s_ref: float, cl_max: float,
     ограниченные ``n_limit`` и ``n_min`` (по умолчанию −0.4·n_limit,
     нормальная категория FAR-23).
 
-    Порыв (FAR-23.341)::
+    Оценка порыва относительно горизонтального полёта (1 g)::
 
         Δn = K_g · ρ·V·U·CL_α / (2·W/S)
 
-    с коэффициентом ослабления ``K_g = 0.88·μ/(2.3+μ)``,
+    с коэффициентом ослабления ``K_g = 0.88·μ/(5.3+μ)``,
     ``μ = 2·(W/S)/(ρ·c̄·CL_α·g)`` — если задана средняя хорда
     ``mean_chord``; без неё K_g = 1 (в запас, помечается в отчёте).
     ``gust_u`` — градиент порыва, м/с (15.0 ≈ 49 fps, реванш-порыв).
 
     Возвращает кривые для отрисовки и ключевые скорости/перегрузки.
     """
-    W = max(float(mass_kg), 1e-6) * G0
-    S = max(float(s_ref), 1e-6)
+    if not all(math.isfinite(x) and x > 0 for x in
+               (mass_kg, s_ref, cl_max, cl_alpha_per_rad, rho, v_cruise, v_dive, n_limit)):
+        raise ValueError("Для V-n требуются конечные положительные параметры.")
+    if not math.isfinite(gust_u) or gust_u < 0 or n_limit < 1:
+        raise ValueError("Проверьте скорость порыва и предельную перегрузку.")
+    if v_dive < v_cruise:
+        raise ValueError("Vd < Vc. Проверьте скорости пикирования и крейсерского полёта.")
+    W = mass_kg * G0
+    S = s_ref
     ws = W / S
-    cl_pos = max(float(cl_max), 1e-3)
-    cl_negv = abs(float(cl_neg)) if cl_neg else 0.5 * cl_pos
-    n_lim = float(n_limit)
+    cl_pos = cl_max
+    cl_negv = abs(cl_neg) if cl_neg else 0.5 * cl_pos
+    n_lim = n_limit
     n_min_v = float(n_min) if n_min is not None else -0.4 * n_lim
-    cl_a = max(float(cl_alpha_per_rad), 1e-3)
+    cl_a = cl_alpha_per_rad
 
     k_g = 1.0
     if mean_chord and float(mean_chord) > 1e-6:
         mu_g = 2.0 * ws / (rho * float(mean_chord) * cl_a * G0)
-        k_g = 0.88 * mu_g / (2.3 + mu_g)
-        k_g = min(max(k_g, 0.2), 1.0)
+        k_g = 0.88 * mu_g / (5.3 + mu_g)
 
     v_s = (math.sqrt(2.0 * ws / (rho * cl_pos))
            if v_stall is None else float(v_stall))
     v_a = v_s * math.sqrt(n_lim)
-    v_c = max(float(v_cruise), 1e-3)
-    v_d = max(float(v_dive), v_c)
+    v_c, v_d = v_cruise, v_dive
 
     def _n_stall_pos(v):
         return min(n_lim, rho * v * v * S * cl_pos / (2.0 * W))
@@ -266,7 +272,7 @@ def vn_diagram(mass_kg: float, s_ref: float, cl_max: float,
     pts = [(0.0, 0.0)]
     n_pts = 40
     for i in range(1, n_pts + 1):
-        v = v_a * i / n_pts
+        v = min(v_a, v_d) * i / n_pts
         pts.append((v, _n_stall_pos(v)))
     curves.append(("срыв+манёвр (верх)", pts))
     pts = [(0.0, 0.0)]
@@ -277,18 +283,16 @@ def vn_diagram(mass_kg: float, s_ref: float, cl_max: float,
         v = v_neg_lim * i / n_pts
         pts.append((v, _n_stall_neg(v)))
     curves.append(("срыв (низ)", pts))
-    # Контур: Va—Vd на n_limit, Vd вертикаль, Vd—0 на n_min
-    curves.append(("ограничение", [(v_a, n_lim), (v_d, n_lim),
-                                   (v_d, n_min_v), (0.0, n_min_v)]))
-    # Порывы на Vc и Vd
+    curves.append(("ограничение", [
+        (min(v_a, v_d), _n_stall_pos(v_d)), (v_d, _n_stall_pos(v_d)),
+        (v_d, _n_stall_neg(v_d)), (v_neg_lim, _n_stall_neg(v_d))]))
+    # Порыв задаётся относительно 1 g, а не манёвренной границы.
     gust_pts = []
     for v, tag in ((v_c, "Vc"), (v_d, "Vd")):
-        base = _n_stall_pos(v)
         dn = _dn_gust(v)
-        gust_pts.append({"v": v, "tag": tag,
-                         "n_pos": base + dn, "n_neg": base - dn})
-    curves.append(("порывы", [(g["v"], g["n_pos"]) for g in gust_pts]
-                    + [(g["v"], g["n_neg"]) for g in gust_pts][::-1]))
+        gust_pts.append({"v": v, "tag": tag, "n_pos": 1 + dn, "n_neg": 1 - dn})
+    for key in ("n_pos", "n_neg"):
+        curves.append(("порывы", [(0., 1.)] + [(g["v"], g[key]) for g in gust_pts]))
 
     return {
         "v_stall": v_s, "v_a": v_a, "v_cruise": v_c, "v_dive": v_d,
@@ -319,10 +323,17 @@ def structural_assessment(span: float, chord_root: float,
     Возвращает словарь с усилиями, напряжениями, массой, запасами и
     вердиктом. Нагрузка — симметричный доворот с перегрузкой ``n_limit``.
     """
+    if not all(math.isfinite(v) and v > 0 for v in (
+            span, chord_root, mass_aircraft, n_limit, t_ratio, web_thickness,
+            sigma_allow, tau_allow, safety_factor)) or (
+            cap_area is not None and (not math.isfinite(cap_area) or cap_area <= 0)):
+        raise ValueError("Проверьте размеры, массу, перегрузку и допускаемые напряжения.")
+    if not 0 <= mass_wing < mass_aircraft:
+        raise ValueError("Масса крыла должна быть неотрицательной и меньше полной массы ЛА.")
     L_total = float(n_limit) * float(mass_aircraft) * G0
     forces = root_forces(L_total, span, mass_wing=mass_wing, dist=dist,
                          n_load=float(n_limit))
-    st = spar_stresses(forces["M"], forces["Q"], chord_root,
+    st = spar_stresses(forces["M_panel"], forces["Q_panel"], chord_root,
                        t_ratio=t_ratio, web_thickness=web_thickness,
                        cap_area=cap_area)
     mass = wing_structural_mass(st["cap_area"], span, chord_root,
@@ -342,10 +353,12 @@ def structural_assessment(span: float, chord_root: float,
 
     return {
         "L_total": L_total,
+        "span": span, "chord_root": chord_root,
         "mass_aircraft": mass_aircraft, "mass_wing": mass_wing,
-        "Q_root": forces["Q"],
-        "M_root": forces["M"],
-        "M_analytic": forces["M_analytic"],
+        "Q_root": forces["Q_panel"], "M_root": forces["M_panel"],
+        "Q_total": forces["Q"], "M_total": forces["M"],
+        "M_analytic": forces["M_analytic"] / 2,
+        "M_unloaded": forces["M_panel_unloaded"], "distribution": dist,
         "sigma": st["sigma"],
         "tau": st["tau"],
         "cap_area": st["cap_area"],
@@ -375,18 +388,22 @@ def format_report(res: Dict[str, object]) -> str:
         "=" * 44,
         f"Перегрузка расчётная : {_fmt(res.get('n_limit'), 'g', 2)}",
         f"Масса ЛА / крыла    : {_fmt(res.get('mass_aircraft'), 'кг')} / {_fmt(res.get('mass_wing'), 'кг')}",
-        "Q и M суммированы по двум консолям с разгрузкой массой крыла.",
-        f"Подъёмная сила       : {_fmt(res.get('L_total'), 'Н', 0)}",
+        *([res["source"]] if res.get("source") else []),
+        "Q и M в корне одной консоли с разгрузкой массой крыла.",
+        f"Размах / хорда корня: {_fmt(res.get('span'), 'м', 3)} / {_fmt(res.get('chord_root'), 'м', 3)}",
+        f"Распределение       : {res.get('distribution', '—')}",
+        f"Сила на всё крыло    : {_fmt(res.get('L_total'), 'Н', 0)}",
         f"Перерезывающая Q     : {_fmt(res.get('Q_root'), 'Н', 0)}",
         f"Момент в корне M     : {_fmt(res.get('M_root'), 'Н·м', 0)}",
         *([f"Эллипс без разгрузки: {_fmt(res['M_analytic'], 'Н·м', 0)}"]
           if res.get("M_analytic") is not None and math.isfinite(res["M_analytic"]) else []),
-        "Напряжения оценены по суммарным усилиям. Проверьте сечение одной консоли отдельно.",
+        *([f"Без разгрузки       : {_fmt(res['M_unloaded'], 'Н·м', 0)}"]
+          if not math.isfinite(res.get("M_analytic", math.nan)) and "M_unloaded" in res else []),
         f"Высота лонжерона     : {_fmt(res.get('spar_height'), 'м', 4)}",
         f"Площадь полки        : {_fmt(res.get('cap_area') * 1e4, 'см²', 2)}",
         f"σ изгиба             : {_fmt(res.get('sigma') / 1e6, 'МПа', 1)}",
         f"τ сдвига             : {_fmt(res.get('tau') / 1e6, 'МПа', 1)}",
-        f"Масса конструкции    : {_fmt(res.get('mass_estimate'), 'кг', 1)}",
+        f"Масса двух консолей  : {_fmt(res.get('mass_estimate'), 'кг', 1)}",
         f"Запас по σ           : {_fmt(res.get('MS_sigma'), '', 2)}",
         f"Запас по τ           : {_fmt(res.get('MS_tau'), '', 2)}",
         f"Прогиб конца крыла   : {_fmt(res.get('tip_deflection'), 'м', 3)}"

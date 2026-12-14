@@ -779,8 +779,9 @@ check("квазистационарное демпфирование круче�
 _ares = AE.flutter_assessment(span=30.0, chord_root=4.0, chord_tip=1.5,
                               mass_wing=9000.0, rho=1.225,
                               V_cruise=230.0, V_dive=330.0)
-check("flutter_assessment: есть вердикт и V_crit",
-      bool(_ares.get("verdict")) and _ares.get("V_crit") is not None)
+check("flutter_assessment: за границей применимости запас не подтверждён",
+      bool(_ares.get("verdict")) and _ares["V_crit"] is None
+      and _ares["margin"] is None and not _ares["ok"])
 check("flutter_assessment: V_D > V_ref у тяжёлого крыла",
       _ares["V_D"] is not None and _ares["V_D"] > _ares["V_ref"])
 check("format_report не пустой", len(AE.format_report(_ares)) > 100)
@@ -1118,6 +1119,7 @@ class _FakeAxis:
     def clear(self): pass
     def plot(self, *a, **k): pass
     def axvline(self, *a, **k): pass
+    def axhline(self, *a, **k): pass
     def set_title(self, *a, **k): pass
     def set_xlabel(self, *a, **k): pass
     def set_ylabel(self, *a, **k): pass
@@ -1128,6 +1130,7 @@ class _FakeAxis:
 
 def _mk_window(**attrs):
     w = MW.MainWindow.__new__(MW.MainWindow)
+    w.flight = MW.FlightConditions()
     w.log_text = _FakeBox()
     w.ae_w = {"span": _FakeSpin(15.0), "chord_root": _FakeSpin(1.5),
               "chord_tip": _FakeSpin(0.7), "mass_wing": _FakeSpin(600.0),
@@ -1136,7 +1139,7 @@ def _mk_window(**attrs):
               "t_ratio": _FakeSpin(0.12), "x_ea_ratio": _FakeSpin(0.40),
               "x_cg_ratio": _FakeSpin(0.38), "out": _FakeBox(),
               "fill_from_model": _FakeChk(False)}
-    w.st_w = {"span": _FakeSpin(15.0), "chord_root": _FakeSpin(1.5),
+    w.st_w = {"mass_from_balance": _FakeChk(False), "span": _FakeSpin(15.0), "chord_root": _FakeSpin(1.5),
               "mass_aircraft": _FakeSpin(1200.0), "mass_wing": _FakeSpin(600.0),
               "n_limit": _FakeSpin(3.8), "dist": _FakeSpin(text="elliptic"),
               "t_ratio": _FakeSpin(0.12), "cap_frac": _FakeSpin(0.02),

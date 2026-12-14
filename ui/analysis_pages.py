@@ -32,6 +32,18 @@ from postprocessing.report import TEMPLATES
 # Аэроупругость
 # ---------------------------------------------------------------------------
 
+def _linked_field(w, key):
+    """Отдельная подпись для расчётного значения сохраняет ручную настройку."""
+    from PyQt5.QtWidgets import QStackedWidget
+    box = QStackedWidget()
+    box.addWidget(w[key])
+    w[key + "_auto"] = QLabel("Авто")
+    box.addWidget(w[key + "_auto"])
+    w["fill_from_model"].toggled.connect(lambda linked: box.setCurrentIndex(int(linked)))
+    box.setCurrentIndex(int(w["fill_from_model"].isChecked()))
+    return box
+
+
 def build_aeroelastic_page(on_check=None, on_plot=None) -> tuple:
     """Страница «Аэроупругость»: параметры крыла и кнопка проверки."""
     page = QWidget()
@@ -42,6 +54,7 @@ def build_aeroelastic_page(on_check=None, on_plot=None) -> tuple:
     f = QFormLayout(gb)
     w = {}
 
+    w["fill_from_model"] = QCheckBox("Из модели и «Прочности» (включая массу крыла)")
     w["span"] = QDoubleSpinBox(); w["span"].setRange(0.5, 200.0)
     w["span"].setValue(15.0); w["span"].setSuffix(" м")
     w["chord_root"] = QDoubleSpinBox(); w["chord_root"].setRange(0.05, 30.0)
@@ -60,13 +73,13 @@ def build_aeroelastic_page(on_check=None, on_plot=None) -> tuple:
     w["t_ratio"].setValue(0.12); w["t_ratio"].setSingleStep(0.01)
     w["t_ratio"].setToolTip("Относительная толщина (высота лонжерона-коробки)")
 
-    f.addRow("Размах:", w["span"])
-    f.addRow("Хорда в корне:", w["chord_root"])
-    f.addRow("Хорда на конце:", w["chord_tip"])
-    f.addRow("Масса крыла:", w["mass_wing"])
+    f.addRow("Размах:", _linked_field(w, "span"))
+    f.addRow("Хорда в корне:", _linked_field(w, "chord_root"))
+    f.addRow("Хорда на конце:", _linked_field(w, "chord_tip"))
+    f.addRow("Масса крыла:", _linked_field(w, "mass_wing"))
     f.addRow("Ось упругости x/c:", w["x_ea_ratio"])
     f.addRow("Центр масс x/c:", w["x_cg_ratio"])
-    f.addRow("Толщина t/c:", w["t_ratio"])
+    f.addRow("Толщина t/c:", _linked_field(w, "t_ratio"))
     lay.addWidget(gb)
 
     gb2 = QGroupBox("Условия полёта")
@@ -76,16 +89,15 @@ def build_aeroelastic_page(on_check=None, on_plot=None) -> tuple:
     w["v_cruise"] = QDoubleSpinBox(); w["v_cruise"].setRange(1.0, 2000.0)
     w["v_cruise"].setValue(120.0); w["v_cruise"].setSuffix(" м/с")
     w["v_dive"] = QDoubleSpinBox(); w["v_dive"].setRange(0.0, 3000.0)
-    w["v_dive"].setValue(180.0); w["v_dive"].setSuffix(" м/с")
-    w["v_dive"].setSpecialValueText("= крейсерская")
+    w["v_dive"].setValue(0.0); w["v_dive"].setSuffix(" м/с")
+    w["v_dive"].setSpecialValueText("Авто · 1,4 Vc")
     w["safety"] = QDoubleSpinBox(); w["safety"].setRange(1.0, 3.0)
     w["safety"].setValue(1.15); w["safety"].setSingleStep(0.05)
     w["safety"].setToolTip("Требуемый запас по критической скорости")
-    w["fill_from_model"] = QCheckBox("Подставить размеры из текущей модели")
     w["fill_from_model"].setChecked(True)
 
-    f2.addRow("Плотность ρ:", w["rho"])
-    f2.addRow("Крейсерская V:", w["v_cruise"])
+    f2.addRow("Плотность ρ:", _linked_field(w, "rho"))
+    f2.addRow("Крейсерская V:", _linked_field(w, "v_cruise"))
     f2.addRow("Скорость пикирования:", w["v_dive"])
     f2.addRow("Требуемый запас:", w["safety"])
     f2.addRow(w["fill_from_model"])
@@ -131,20 +143,20 @@ def build_structural_page(on_calc=None, on_vn=None) -> tuple:
     w["mass_aircraft"].setValue(1200.0); w["mass_aircraft"].setSuffix(" кг")
     w["mass_wing"] = QDoubleSpinBox(); w["mass_wing"].setRange(0.0, 1e5)
     w["mass_wing"].setValue(600.0); w["mass_wing"].setSuffix(" кг")
-    w["mass_from_balance"] = QCheckBox("Масса ЛА из раздела «Балансировка»")
+    w["mass_from_balance"] = QCheckBox("Масса ЛА и крыла из балансировки")
     w["mass_from_balance"].setToolTip(
-        "Полная масса берётся из таблицы компонентов раздела «Массы и "
-        "балансировка» (если она заполнена), а не из поля выше")
+        "Масса ЛА берётся из таблицы. Масса крыла определяется по именам "
+        "компонентов с ролью «Крыло». При отсутствии данных проверьте ручные поля.")
     w["mass_from_balance"].setChecked(True)
     w["n_limit"] = QDoubleSpinBox(); w["n_limit"].setRange(1.0, 15.0)
     w["n_limit"].setValue(3.8); w["n_limit"].setSingleStep(0.1)
     w["n_limit"].setToolTip("Эксплуатационная перегрузка (для ЛА общего "
                             "назначения обычно 3.8, для пилотажных — 6…9)")
+    w["fill_from_model"] = QCheckBox("Размеры из геометрии модели (RefData)")
     w["span"] = QDoubleSpinBox(); w["span"].setRange(0.5, 200.0)
     w["span"].setValue(15.0); w["span"].setSuffix(" м")
     w["chord_root"] = QDoubleSpinBox(); w["chord_root"].setRange(0.05, 30.0)
     w["chord_root"].setValue(1.5); w["chord_root"].setSuffix(" м")
-    w["fill_from_model"] = QCheckBox("Размеры из геометрии модели (RefData)")
     w["fill_from_model"].setChecked(True)
     w["dist"] = QComboBox()
     w["dist"].addItems(["elliptic", "uniform", "triangular"])
@@ -153,8 +165,8 @@ def build_structural_page(on_calc=None, on_vn=None) -> tuple:
     f.addRow(w["mass_from_balance"])
     f.addRow("Масса крыла:", w["mass_wing"])
     f.addRow("Перегрузка n_y:", w["n_limit"])
-    f.addRow("Размах:", w["span"])
-    f.addRow("Хорда в корне:", w["chord_root"])
+    f.addRow("Размах:", _linked_field(w, "span"))
+    f.addRow("Хорда в корне:", _linked_field(w, "chord_root"))
     f.addRow(w["fill_from_model"])
     f.addRow("Распределение:", w["dist"])
     lay.addWidget(gb)
@@ -163,8 +175,9 @@ def build_structural_page(on_calc=None, on_vn=None) -> tuple:
     f2 = QFormLayout(gb2)
     w["t_ratio"] = QDoubleSpinBox(); w["t_ratio"].setRange(0.01, 0.5)
     w["t_ratio"].setValue(0.12); w["t_ratio"].setSingleStep(0.01)
-    w["cap_frac"] = QDoubleSpinBox(); w["cap_frac"].setRange(0.001, 0.5)
-    w["cap_frac"].setValue(0.02); w["cap_frac"].setDecimals(4)
+    w["cap_frac"] = QDoubleSpinBox(); w["cap_frac"].setDecimals(4)
+    w["cap_frac"].setRange(0.001, 0.5)
+    w["cap_frac"].setValue(0.02)
     w["cap_frac"].setToolTip("Доля площади полок в площади сечения")
     w["sigma_allow"] = QDoubleSpinBox(); w["sigma_allow"].setRange(1e6, 2e9)
     w["sigma_allow"].setValue(2.8e8); w["sigma_allow"].setDecimals(0)
@@ -249,8 +262,8 @@ def build_balance_page(on_fill=None, on_add=None, on_remove=None,
     f2 = QFormLayout(gb2)
     w["cm_de"] = QDoubleSpinBox()
     w["cm_de"].setRange(-1.0, 1.0)
-    w["cm_de"].setValue(0.015)
     w["cm_de"].setDecimals(4)
+    w["cm_de"].setValue(0.015)
     w["cm_de"].setSingleStep(0.001)
     w["cm_de"].setToolTip("Эффективность руля высоты dCm/dδe, 1/град")
     f2.addRow("dCm/dδe:", w["cm_de"])
