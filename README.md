@@ -6,6 +6,10 @@ AeroOpt — настольное приложение для расчёта об
 
 ![Самолёт в AeroOpt. Слева дерево проекта и параметры крыла, справа трёхмерная модель и журнал](docs/images/aircraft.png)
 
+### Разделы руководства
+
+[CAD и механизация](docs/manual.md#geometry) · [Сетка и GCI](docs/manual.md#refine) · [Решатели](docs/manual.md#numerics) · [Оптимизация](docs/manual.md#opt) · [Массы и центровка](docs/manual.md#balance) · [Прочность](docs/manual.md#strength) · [V‑n](docs/manual.md#vn) · [Флаттер](docs/manual.md#elastic) · [Поля потока](docs/manual.md#fields) · [Отчёты](docs/manual.md#reports)
+
 ## Начало работы
 
 Если у вас готовая сборка для Windows, распакуйте всю папку **AeroOpt** в каталог с правом записи и запустите `AeroOpt.exe`. Оставьте рядом с ним остальные файлы сборки.
