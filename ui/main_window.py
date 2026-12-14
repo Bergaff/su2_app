@@ -1821,6 +1821,9 @@ class MainWindow(QMainWindow, ResultsMixin):
         v_lay.addRow("Координата:", self.field_position)
         v_lay.addRow(self.chk_show_arrows)
         v_lay.addRow(self.probe)
+        self.flow_range = QLabel()
+        self.flow_range.setWordWrap(True)
+        v_lay.addRow(self.flow_range)
         v_lay.addRow(self.probe_info)
         for title, action in (("Применить вид", self.render_flow_scene),
                               ("Cp(x/c) при заданном Y", self._plot_chord),
@@ -2956,9 +2959,8 @@ class MainWindow(QMainWindow, ResultsMixin):
             self.txt_su2_path.setText(path)
 
     def _pricing(self):
-        from PyQt5.QtCore import QUrl
-        from PyQt5.QtGui import QDesktopServices
-        QDesktopServices.openUrl(QUrl("https://aeroopt-site.pages.dev/#pricing"))
+        from ui.pricing import PricingDialog
+        PricingDialog(self).exec_()
 
     def _set_parallel(self, index):
         config.data["parallel"] = ("omp", "mpi", "serial")[index]
@@ -6688,13 +6690,6 @@ class MainWindow(QMainWindow, ResultsMixin):
             self._flow_scene_ready = False
             self.combo_scalar.blockSignals(True)
             self.combo_scalar.clear()
-            if mesh.array_names:
-                self.combo_scalar.addItems(mesh.array_names)
-                self.combo_scalar.setEnabled(True)
-                for c in ["Pressure_Coefficient", "Pressure", "Mach", "Velocity"]:
-                    if c in mesh.array_names:
-                        self.combo_scalar.setCurrentText(c)
-                        break
             self.combo_scalar.blockSignals(False)
             self.render_flow_scene()
         except Exception as e:
@@ -6720,7 +6715,9 @@ class MainWindow(QMainWindow, ResultsMixin):
             if b.get("visible", True):
                 self.plotter.add_mesh(b["mesh"], color=b.get("color", (0.5, 0.5, 0.5)),
                                       opacity=0.7, show_edges=True)
-        from postprocessing.fields import arrows, velocity_scene
+        from postprocessing.fields import arrows, velocity_scene, flow_fields
+        self.probe_mesh = None
+        self.flow_range.clear()
         mode = self.field_mode.currentText()
         if (self.chk_show_volume.isChecked() or mode != "Поверхность") and self.latest_case_dir:
             if self.current_volume_mesh is None:
@@ -6757,11 +6754,29 @@ class MainWindow(QMainWindow, ResultsMixin):
                 if mode == "Линии тока":
                     field = "Velocity"
                     self.plotter.add_mesh(self.current_surface_mesh, color="silver", opacity=.6)
+            selectable = mode in ("Поверхность", "Сечение")
+            names = flow_fields(surface) if selectable else [field]
+            if field not in names:
+                field = next((name for name in ("Pressure_Coefficient", "Pressure", "Mach", "Velocity")
+                              if name in names), names[0] if names else "")
+            previous = self.combo_scalar.blockSignals(True)
+            try:
+                self.combo_scalar.clear()
+                self.combo_scalar.addItems(names)
+                self.combo_scalar.setCurrentText(field)
+                self.combo_scalar.setEnabled(selectable and bool(names))
+            finally:
+                self.combo_scalar.blockSignals(previous)
             if self.chk_show_arrows.isChecked():
-                self.plotter.add_mesh(arrows(surface), color="navy", show_scalar_bar=False)
+                try:
+                    self.plotter.add_mesh(arrows(surface), color="navy", show_scalar_bar=False)
+                except ValueError as exc:
+                    self.probe_info.setText(str(exc))
         except Exception as exc:
             self.probe_info.setText(str(exc))
-            surface = self.current_surface_mesh
+            self.combo_scalar.setEnabled(False)
+            self.plotter.render()
+            return
         self.probe_mesh = surface
         if field and field in surface.array_names:
             if field in surface.point_data:
@@ -6788,6 +6803,14 @@ class MainWindow(QMainWindow, ResultsMixin):
                 else:
                     self.log_text.append(f"Внимание: Поле {field}: неправильный размер {arr.shape}")
             if valid_data:
+                values = mag if arr.ndim == 2 else arr
+                finite = values[np.isfinite(values)]
+                if not finite.size:
+                    self.flow_range.setText("Нет конечных значений поля")
+                    self.plotter.render()
+                    return
+                self.flow_range.setText(
+                    f"{scalar_name} · мин. {finite.min():.6g} · макс. {finite.max():.6g}")
                 self.plotter.add_mesh(surface, scalars=scalar_name, cmap="jet",
                                       show_scalar_bar=True)
             else:

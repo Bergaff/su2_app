@@ -2270,11 +2270,6 @@ class _FakePlotter:
         self.on_render.append(self.camera.tag)
 
 
-class _FakeScalar:
-    def currentText(self):
-        return ""
-
-
 class _FakeChk:
     def isChecked(self):
         return False
@@ -2304,7 +2299,12 @@ def _mk_window():
     w.bodies = []
     w.plotter = _FakePlotter()
     w.chk_show_volume = _FakeChk()
-    w.combo_scalar = _FakeScalar()
+    from unittest.mock import Mock
+    w.combo_scalar = Mock(currentText=Mock(return_value=""))
+    w.field_mode = Mock(currentText=Mock(return_value="Поверхность"))
+    w.chk_show_arrows = _FakeChk()
+    w.flow_range = Mock()
+    w.probe_info = Mock()
     w.flow_arrow_actor = None
     w.log_text = _FakeLog()
     w._flow_scene_ready = False

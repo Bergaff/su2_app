@@ -64,3 +64,25 @@ def chord(surface, y):
     if np.ptp(x) <= 0:
         raise ValueError("Нулевая длина сечения")
     return (x-x.min())/np.ptp(x), cut[cp]
+
+
+def flow_fields(mesh):
+    """Derive scalars on the displayed mesh, after interpolation for cuts."""
+    names = []
+    native = set(mesh.array_names)
+    for data in (mesh.point_data, mesh.cell_data):
+        if "Velocity" in data:
+            v = np.asarray(data["Velocity"], dtype=float)
+            if v.ndim == 2 and v.shape[1] == 3:
+                for i, name in enumerate(("Ux", "Uy", "Uz")):
+                    if name not in native:
+                        data[name] = v[:, i]
+                if "DynamicPressure" not in native and "Density" in data:
+                    rho = np.asarray(data["Density"])
+                    if rho.shape == (len(v),):
+                        data["DynamicPressure"] = 0.5 * rho * np.einsum("ij,ij->i", v, v)
+        for name, array in data.items():
+            if (np.issubdtype(array.dtype, np.number) and
+                    (array.ndim == 1 or array.shape[1:] == (3,)) and name not in names):
+                names.append(name)
+    return names

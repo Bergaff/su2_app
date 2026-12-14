@@ -23,6 +23,15 @@ class Decisions(unittest.TestCase):
         c._reset_state = Mock()
         c._online_call = Mock(return_value={"ok": False, "network": True})
 
+    def test_renewal_before_regular_heartbeat(self):
+        c = self.client
+        c._expires_at = time.time() - 1
+        c._online_call.return_value = {"ok": True, "data": {"product": "personal_monthly"}}
+        c._apply_signed_state = Mock()
+        c.bootstrap()
+        c._online_call.assert_called_once_with("/v1/heartbeat")
+        c._apply_signed_state.assert_called_once_with({"product": "personal_monthly"})
+
     def test_deadlines(self):
         c = self.client
         self.assertTrue(c.acquire_run_token()[0])
