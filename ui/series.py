@@ -23,6 +23,7 @@ def read_plan(path):
 class Series(QDialog):
     def __init__(self, owner):
         super().__init__(owner)
+        self.setProperty("manualTopic", "series")
         self.setWindowTitle("Очередь SU2 · план режимов")
         self.resize(650, 540)
         box = QVBoxLayout(self)

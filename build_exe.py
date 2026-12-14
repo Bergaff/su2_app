@@ -259,6 +259,10 @@ def build():
     for pkg in local_packages:
         cmd.append(f"--collect-submodules={pkg}")
 
+    for resource in ("docs/manual.md", "docs/images", "README.md", "ENGINEERING.md"):
+        destination = "docs/images" if resource == "docs/images" else os.path.dirname(resource) or "."
+        cmd.append(f"--add-data={os.path.join(project_root, resource)}{os.pathsep}{destination}")
+
     # Официальные кейсы SU2: конфиги (.cfg) — это данные, PyInstaller их сам
     # не подхватит. Сетки в official_cases/meshes/ качаются в рантайме и в
     # сборку не входят (они в .gitignore).

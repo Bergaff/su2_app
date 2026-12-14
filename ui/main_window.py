@@ -574,6 +574,7 @@ class MainWindow(QMainWindow, ResultsMixin):
 
         # ------------------------ данные -------------------------------
         # Полётные условия — теперь единый объект
+        self.beam_settings = {}
         self.flight = FlightConditions()
 
         self.bodies = []
@@ -1860,6 +1861,9 @@ class MainWindow(QMainWindow, ResultsMixin):
             on_calc=self.run_structural_check,
             on_vn=self.plot_vn_diagram)
         self.settings_stack.addWidget(self.page_structural)
+        self.st_w["btn_beam"].clicked.connect(self.open_wing_beam)
+        from ui.context_help import HelpKeys
+        self.help_keys = HelpKeys(self)
         self.page_balance, self.mb_w = build_balance_page(
             on_fill=self.balance_fill_from_bodies,
             on_add=self.balance_add_row,
@@ -3209,6 +3213,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             if getattr(self, "mb_w", None) else [],
             "balance_cm_de": (self.mb_w["cm_de"].value()
                               if getattr(self, "mb_w", None) else 0.015),
+            "beam_settings": self.beam_settings,
             "structural_params": {
                 "fill_from_model": self.st_w["fill_from_model"].isChecked(),
                 "span": self.st_w["span"].value(),
@@ -3404,6 +3409,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                     float(data.get("balance_cm_de", 0.015)))
             except Exception:
                 pass
+        self.beam_settings = data.get("beam_settings") or {}
         sp = data.get("structural_params") or {}
         if sp and hasattr(self, "st_w"):
             try:
@@ -7271,6 +7277,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             return
 
         # Полётные условия
+        self.beam_settings = {}
         self.flight = FlightConditions()
         self.input_speed.setValue(self.flight.speed_m_s)
         self.input_alt.setValue(int(self.flight.altitude_m))
@@ -7563,6 +7570,16 @@ class MainWindow(QMainWindow, ResultsMixin):
     # =============================================================
     # ПРОЧНОСТЬ (ТЗ, низкий приоритет)
     # =============================================================
+    def open_wing_beam(self):
+        from ui.wing_beam import WingBeam
+        try:
+            dialog = WingBeam(self)
+        except (ValueError, TypeError, AttributeError) as exc:
+            QMessageBox.warning(self, "Параметры лонжерона", str(exc))
+            return
+        dialog.exec_()
+        dialog.deleteLater()
+
     def run_structural_check(self):
         """Изгибающий момент и запас прочности корневого сечения."""
         w = self.st_w

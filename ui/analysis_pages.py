@@ -213,6 +213,8 @@ def build_structural_page(on_calc=None, on_vn=None) -> tuple:
         w["btn_vn"].clicked.connect(on_vn)
     lay.addWidget(w["btn_calc"])
     lay.addWidget(w["btn_vn"])
+    w["btn_beam"] = QPushButton("Лонжерон, нагрузки SU2 и эпюры…")
+    lay.addWidget(w["btn_beam"])
 
     w["out"] = QTextEdit(); w["out"].setReadOnly(True)
     w["out"].setPlaceholderText(

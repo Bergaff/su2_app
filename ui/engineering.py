@@ -45,6 +45,7 @@ def button(title, fn):
 class Engineering(QDialog):
     def __init__(self, owner):
         super().__init__(owner)
+        self.setProperty("manualTopic", "reports")
         self.setWindowTitle("AeroOpt · анализ результатов")
         self.resize(1060, 770)
         self.rows = owner._results_rows()
