@@ -68,7 +68,7 @@ from PyQt5.QtGui import QColor, QFont, QFontMetrics, QMouseEvent
 
 from config.settings import (
     ROLES, ROLE_COLORS, MESH_QUALITY, WORK_DIR_BASE, RESULTS_DIR,
-    MESH_FILE, PREVIEW_MESH, config, MESH_DIAGNOSIS,
+    MESH_FILE, PREVIEW_MESH, config,
 )
 from config.flight_conditions import (
     FlightConditions,
@@ -90,7 +90,7 @@ from mesh.gmsh_generator import generate_mesh_impl
 from mesh.mesh_worker import MeshWorker, MeshAdaptWorker
 from solver.workers import (
     SU2Worker, SweepWorker, OptimizationWorker, SessionRunner,
-    hidden_subprocess_kwargs, _mesh_npoin,
+    hidden_subprocess_kwargs, _mesh_npoin, mesh_quality_note,
 )
 from solver.session import CalculationSession
 
@@ -4970,6 +4970,9 @@ class MainWindow(QMainWindow, ResultsMixin):
         return True, f"Сетка OK: airfoil={airfoil_elems}, farfield={farfield_elems}"
 
     def _ensure_mesh_ready(self):
+        if self._meshing:
+            QMessageBox.information(self, "Построение сетки", "Дождитесь завершения построения сетки.")
+            return False
         if not self.mesh_ready:
             QMessageBox.warning(
                 self, "Сетка не готова",
@@ -4983,12 +4986,10 @@ class MainWindow(QMainWindow, ResultsMixin):
                                  msg + "\n\nПостройте сетку заново.")
             self.mesh_ready = False
             return False
-        # Проверка телооблекающей сетки
-        if not MESH_DIAGNOSIS.get("body_fitted", True):
-            # Сообщаем пользователю о проблеме с сеткой
-            self.log_text.append("Внимание:сетка не облегает тела. Результаты могут быть неточными.")
-            self.mesh_ready = False
-            return False
+        # Картезианская сетка пригодна для запуска, но точность может снизиться.
+        note = mesh_quality_note()
+        if note:
+            self.log_text.append(f"Внимание: {note}. Проверьте точность результатов.")
         self.log_text.append(f"Готово: Проверка сетки: {msg}")
         return True
 
@@ -5052,6 +5053,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.log_text.append(f"\nКачество: {quality}")
         self.log_text.append("Генерация в фоновом режиме (UI не зависает)…")
         QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.mesh_ready = False
         self._meshing = True
         self._mesh_start_time = time.time()
         self._clock_begin()
@@ -5074,8 +5076,6 @@ class MainWindow(QMainWindow, ResultsMixin):
                 symmetry_planes=sym_planes_for_mesh,
             )
         except TypeError:
-            if plan:
-                raise
             # Старая сигнатура MeshWorker без новых параметров
             try:
                 self._mesh_worker = MeshWorker(
@@ -5399,6 +5399,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         if self.session_runner and self.session_runner.isRunning():
             QMessageBox.information(self, "Расчёт", "Уже запущена серия.")
             return
+        if not self._ensure_mesh_ready():
+            return
         if plan and any(point["beta"] for point in plan):
             from solver.config_builder import _mesh_has_marker
             if self.get_symmetry_planes() or (os.path.isfile(MESH_FILE) and any(
@@ -5433,8 +5435,6 @@ class MainWindow(QMainWindow, ResultsMixin):
                 return
             # ok=True (или offline в grace) — продолжаем
         # ================================================================
-        if not self._ensure_mesh_ready():
-            return
         if not self.validate_rules_before_run():
             return
         # Перед расчётом автоматически фиксируем полётные условия,

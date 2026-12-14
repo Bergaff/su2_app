@@ -72,6 +72,57 @@ class Tests(unittest.TestCase):
         self.assertEqual(result["cmz"], .5)
         self.assertEqual(result["spread"]["cl"], 0)
 
+    def test_mesh_quality_warning_does_not_block_start(self):
+        import time
+        from config.settings import MESH_DIAGNOSIS
+        app = QApplication.instance() or QApplication([])
+        mesh = self.root / "mesh.su2"
+        with patch.object(mw, "QtInteractor", return_value=Mock(interactor=QWidget())), \
+             patch.object(mw, "_LICENSE_AVAILABLE", False), \
+             patch.object(mw.MainWindow, "_check_pending_session"), \
+             patch.object(mw, "MESH_FILE", str(mesh)), \
+             patch.object(mw, "PREVIEW_MESH", str(self.root / "preview.vtk")), \
+             patch.object(mw, "WORK_DIR_BASE", str(self.root)), \
+             patch.object(mw.QMessageBox, "warning") as warning, \
+             patch.object(mw.QMessageBox, "critical") as critical, \
+             patch.dict(MESH_DIAGNOSIS, body_fitted=False, flat=[], unresolved=[], reason="fallback"):
+            w = mw.MainWindow()
+            w.validate_rules_before_run = Mock(return_value=True)
+            w.calculate_reference_data = Mock(return_value=(1, 12, .25, 0, 0))
+            w._launch_session_runner = Mock()
+            # Фрагмент файла для проверки маркеров. Решатель не запускаем.
+            base = ("% mesh\n" * 800 + "MARKER_TAG= airfoil\nMARKER_ELEMS= 1\n"
+                    "MARKER_TAG= farfield\nMARKER_ELEMS= 1\n")
+            for planes in ([], ["xz"]):
+                with self.subTest(planes=planes):
+                    w._symmetry_planes = [dict(axis=p, enabled=True, offset=0.) for p in planes]
+                    mesh.write_text(base + ("MARKER_TAG= symmetry_xz\nMARKER_ELEMS= 1\n"
+                                            if planes else ""))
+                    w._mesh_start_time = time.time()
+                    w.on_mesh_finished(True, "OK", [])
+                    w._launch_session_runner.reset_mock()
+                    w.btn_run.click()
+                    w._launch_session_runner.assert_called_once()
+                    self.assertTrue(w.mesh_ready)
+                    self.assertEqual(w.session.symmetry_planes, planes)
+                    self.assertTrue(w._ensure_mesh_ready())
+                    self.assertIn("fallback", w.log_text.toPlainText())
+            critical.assert_not_called()
+            warning.assert_not_called()
+            for bad in (base.replace("airfoil", "other"), None):
+                if bad is None:
+                    mesh.unlink()
+                else:
+                    mesh.write_text(bad)
+                w.mesh_ready = True
+                w._launch_session_runner.reset_mock()
+                w.start_calculation()
+                w._launch_session_runner.assert_not_called()
+                self.assertFalse(w.mesh_ready)
+            self.assertEqual(critical.call_count, 2)
+            w.project_saved = True
+            w.close()
+
     def test_project(self):
         app = QApplication.instance() or QApplication([])
         plot = Mock(interactor=QWidget())
