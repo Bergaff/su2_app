@@ -12,6 +12,8 @@ AeroOpt — настольное приложение для расчёта об
 
 ## Начало работы
 
+Перед первым расчётом откройте **Лицензия → Начать Trial на 14 дней…** или активируйте имеющийся ключ. Для новой сборки из исходников нужен открытый ключ `license_client/ed25519.pub` либо переменная `AEROOPT_ED25519_PUBLIC_KEY`. Подробнее в [инструкции для владельца сервера](https://github.com/Bergaff/aeroopt-site/blob/arena/01a07108-su2-app/license_server/ARENA.md). Для экспорта серии полей в MP4 нужен FFmpeg с libx264.
+
 Если у вас готовая сборка для Windows, распакуйте всю папку **AeroOpt** в каталог с правом записи и запустите `AeroOpt.exe`. Оставьте рядом с ним остальные файлы сборки.
 
 1. В **Study 1 → Solver Settings** установите SU2 кнопкой **Авто-установка SU2** или выберите имеющийся `SU2_CFD.exe`. Проверьте связь. Для штатной сборки с суффиксом `-omp` выберите OpenMP.
@@ -30,7 +32,7 @@ AeroOpt — настольное приложение для расчёта об
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install PyQt5 pyvista pyvistaqt numpy scipy matplotlib psutil
 .\.venv\Scripts\python.exe -m pip install gmsh tetgen trimesh manifold3d
-.\.venv\Scripts\python.exe -m pip install -r requirements-office.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-office.txt -r requirements-license.txt
 .\.venv\Scripts\python.exe main.py
 ```
 

@@ -32,6 +32,11 @@ class Decisions(unittest.TestCase):
         c._online_call.assert_called_once_with("/v1/heartbeat")
         c._apply_signed_state.assert_called_once_with({"product": "personal_monthly"})
 
+    def test_notices(self):
+        for days in (1, 2, 3, 5, 7, 0):
+            self.client._expires_at = time.time() + days*86400 - 10
+            self.assertEqual(self.client.reminder_days(), days if days in (1,3,7) else None)
+
     def test_deadlines(self):
         c = self.client
         self.assertTrue(c.acquire_run_token()[0])

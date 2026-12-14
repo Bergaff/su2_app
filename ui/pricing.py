@@ -19,7 +19,9 @@ class PricingDialog(QDialog):
         <tr><td>Personal Lifetime</td><td>$99 разово · 4.x</td><td align="center">2</td></tr>
         <tr><td>Pro Lifetime</td><td>$299 разово · 4.x и 5.x</td><td align="center">3</td></tr>
         </table>
-        <p>Продление вручную. Автоматических списаний нет.</p>
+        <p>Trial без карты · один раз на компьютере.<br>
+        Stripe · $5 ежемесячно до отмены подписки.<br>
+        Разовая покупка · ручное продление срочного ключа.</p>
         <a href="https://aeroopt-site.pages.dev/#pricing">Условия на сайте</a>""")
         info.setOpenExternalLinks(True)
         layout.addWidget(info)

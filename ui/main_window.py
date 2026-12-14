@@ -593,6 +593,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.current_selected_body_index = -1
         self.flow_arrow_actor = None
         self.current_surface_mesh = None
+        self.surface_path = None
         # Камера запоминается между перерисовками карты поля. Сбрасывается
         # только при загрузке НОВОГО результата: тогда вид надо подобрать
         # заново, а при смене отображаемой величины — оставить как есть.
@@ -681,6 +682,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         # === T6: меню «Лицензия» ========================================
         license_menu = menu_bar.addMenu("Лицензия")
         license_menu.addAction("Тарифы AeroOpt…", self._pricing)
+        license_menu.addAction("Начать Trial на 14 дней…", self._start_trial)
+        license_menu.addAction("Перенести лицензию…", self._transfer_license)
         act_activate = license_menu.addAction("Активировать ключ...")
         act_activate.triggered.connect(self._show_activate_dialog)
         act_status = license_menu.addAction("Статус лицензии")
@@ -1805,7 +1808,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         v_lay.addRow(self.chk_show_volume)
         self.field_mode = QComboBox()
         self.field_mode.addItems(["Поверхность", "Сечение", "Линии тока",
-                                  "Обратное течение", "Вихри Q > 0"])
+                                  "Обратное течение", "Вихри Q > 0", "Завихренность",
+                                  "След по X", "Изобара", "Изоскорость"])
         self.field_axis = QComboBox()
         self.field_axis.addItems(["y", "x", "z"])
         self.field_position = QDoubleSpinBox()
@@ -1819,8 +1823,30 @@ class MainWindow(QMainWindow, ResultsMixin):
         v_lay.addRow("Вид:", self.field_mode)
         v_lay.addRow("Нормаль сечения:", self.field_axis)
         v_lay.addRow("Координата:", self.field_position)
+        self.slice_slider = QSlider(Qt.Horizontal)
+        self.slice_slider.setRange(1, 999)
+        self.slice_slider.setValue(500)
+        self.slice_slider.setToolTip("Перемещение по габариту объёмной сетки")
+        self.slice_slider.setTracking(False)
+        self.slice_slider.valueChanged.connect(self._slide_section)
+        self.iso_level = QDoubleSpinBox()
+        self.iso_level.setDecimals(5)
+        self.iso_level.setRange(-1e10,1e10)
+        self.iso_level.setValue(101325)
+        self.wake_reference = QDoubleSpinBox()
+        self.wake_reference.setRange(0,1e6)
+        self.wake_reference.setDecimals(4)
+        self.wake_reference.setSpecialValueText("Задайте U∞")
+        v_lay.addRow("Сдвиг сечения", self.slice_slider)
+        v_lay.addRow("Изоуровень", self.iso_level)
+        v_lay.addRow("След · U∞ по X", self.wake_reference)
+        self.field_mode.currentTextChanged.connect(self._field_controls)
+        self._field_controls(self.field_mode.currentText())
         v_lay.addRow(self.chk_show_arrows)
         v_lay.addRow(self.probe)
+        self.flow_quality = QLabel()
+        self.flow_quality.setWordWrap(True)
+        v_lay.addRow(self.flow_quality)
         self.flow_range = QLabel()
         self.flow_range.setWordWrap(True)
         v_lay.addRow(self.flow_range)
@@ -1828,6 +1854,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         for title, action in (("Применить вид", self.render_flow_scene),
                               ("Cp(x/c) при заданном Y", self._plot_chord),
                               ("Открыть файл поверхности…", self._open_surface),
+                              ("Сравнить с другой поверхностью…", self._compare_flow),
+                              ("Серия углов и MP4…", self._flow_series),
                               ("Сохранить вид PNG…", self._save_scene)):
             button = QPushButton(title)
             button.clicked.connect(action)
@@ -2084,6 +2112,12 @@ class MainWindow(QMainWindow, ResultsMixin):
                                              resume=False, cancel=False)
         self._check_pending_session()
         QTimer.singleShot(300, self._check_first_launch)
+        if self._license:
+            self._reminder = None
+            self.expiry_timer = QTimer(self)
+            self.expiry_timer.timeout.connect(self._expiry_notice)
+            self.expiry_timer.start(3600000)
+            QTimer.singleShot(2000, self._expiry_notice)
 
     # =============================================================
     # ПАМЯТЬ (без psutil: ctypes на Windows, resource на Unix)
@@ -2598,6 +2632,33 @@ class MainWindow(QMainWindow, ResultsMixin):
             except Exception:
                 pass
 
+    def _expiry_notice(self):
+        days = self._license.reminder_days()
+        marker = (self._license.license_key, days)
+        if days and marker != self._reminder:
+            self._reminder = marker
+            self.log_text.append(f"До окончания лицензии осталось {days} дн. Проверьте статус подписки.")
+            self.statusBar().showMessage(f"Лицензия · до окончания периода {days} дн.", 60000)
+
+    def _start_trial(self):
+        if not self._license:
+            QMessageBox.warning(self, "Trial", "Модуль лицензирования недоступен.")
+            return
+        if QMessageBox.question(self, "Trial", "Начать 14 дней на этом компьютере? Для привязки "
+                "на сервер отправятся HWID, имя компьютера и версия ОС. Карта не нужна.") != QMessageBox.Yes:
+            return
+        ok, message = self._license.start_trial()
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "Trial", message)
+
+    def _transfer_license(self):
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        if QMessageBox.question(self, "Перенос лицензии",
+                "Сохраните ключ. В кабинете выберите старый компьютер и освободите место. "
+                "На новом компьютере откройте «Лицензия → Активировать ключ». "
+                "Пробный период привязан к устройству. Открыть кабинет?") == QMessageBox.Yes:
+            QDesktopServices.openUrl(QUrl("https://aeroopt-site.pages.dev/account/"))
+
     def _show_license_status(self):
         """Показывает текущий статус лицензии."""
         if self._license is None:
@@ -2606,6 +2667,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                 "Модуль лицензирования недоступен."
             )
             return
+        ok, hb_msg = self._license.heartbeat()
         info = self._license.get_activation_info()
         text = (
             f"Статус: {info['status_text']}\n"
@@ -2618,8 +2680,6 @@ class MainWindow(QMainWindow, ResultsMixin):
             text += f"Истекает: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['expires_at']))}\n"
         if info['last_heartbeat']:
             text += f"Последний heartbeat: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_heartbeat']))}\n"
-        # Пробуем сделать heartbeat прямо сейчас
-        ok, hb_msg = self._license.heartbeat()
         text += f"\nHeartbeat: {'Готово: ' + hb_msg if ok else '' + hb_msg}"
         QMessageBox.information(self, "Статус лицензии", text)
 
@@ -3587,6 +3647,9 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.btn_show_flow.setEnabled(False)
         self.current_surface_mesh = self.current_volume_mesh = self.probe_mesh = None
         self.latest_case_dir = None
+        self.surface_path = None
+        self.flow_range.clear()
+        self.flow_quality.clear()
         self.probe_info.clear()
         self.result_edits.clear()
         self.table.setRowCount(0)
@@ -5467,32 +5530,34 @@ class MainWindow(QMainWindow, ResultsMixin):
                 QMessageBox.warning(self, "Скольжение", "Постройте полную сетку без симметрии.")
                 return
         # === T6: проверка лицензии перед расчётом ======================
-        if self._license is not None:
-            allowed, reason = self._license.is_calculation_allowed()
-            if not allowed:
-                msg_box = QMessageBox(self)
-                msg_box.setIcon(QMessageBox.Warning)
-                msg_box.setWindowTitle("Лицензия")
-                msg_box.setTextFormat(Qt.RichText)
-                msg_box.setText(
-                    f"<b>Расчёт заблокирован</b><br><br>"
-                    f"{reason}<br><br>"
-                    'Купить лицензию: '
-                    '<a href="https://aeroopt-site.pages.dev/#pricing">'
-                    'Тарифы AeroOpt</a><br><br>'
-                    "Введите ключ через меню <b>Лицензия → Активировать</b>."
-                )
-                msg_box.exec_()
-                self.log_text.append(f"{reason}")
-                return
-            # Запрашиваем одноразовый run_token у сервера
-            ok, msg = self._license.acquire_run_token()
-            if not ok:
-                QMessageBox.warning(
-                    self, "Лицензия", f"Не удалось получить run_token:\n{msg}")
-                self.log_text.append(f"{msg}")
-                return
-            # ok=True (или offline в grace) — продолжаем
+        if self._license is None:
+            QMessageBox.warning(self, "Лицензия", "Модуль лицензирования недоступен.")
+            return
+        allowed, reason = self._license.is_calculation_allowed()
+        if not allowed:
+            msg_box = QMessageBox(self)
+            msg_box.setIcon(QMessageBox.Warning)
+            msg_box.setWindowTitle("Лицензия")
+            msg_box.setTextFormat(Qt.RichText)
+            msg_box.setText(
+                f"<b>Расчёт заблокирован</b><br><br>"
+                f"{reason}<br><br>"
+                'Купить лицензию: '
+                '<a href="https://aeroopt-site.pages.dev/#pricing">'
+                'Тарифы AeroOpt</a><br><br>'
+                "Введите ключ через меню <b>Лицензия → Активировать</b>."
+            )
+            msg_box.exec_()
+            self.log_text.append(f"{reason}")
+            return
+        # Запрашиваем одноразовый run_token у сервера
+        ok, msg = self._license.acquire_run_token()
+        if not ok:
+            QMessageBox.warning(
+                self, "Лицензия", f"Не удалось получить run_token:\n{msg}")
+            self.log_text.append(f"{msg}")
+            return
+        # ok=True (или offline в grace) — продолжаем
         # ================================================================
         if not self.validate_rules_before_run():
             return
@@ -5953,24 +6018,26 @@ class MainWindow(QMainWindow, ResultsMixin):
     # =============================================================
     def run_geometric_optimization(self):
         # === T6: проверка лицензии перед оптимизацией ======================
-        if self._license is not None:
-            allowed, reason = self._license.is_calculation_allowed()
-            if not allowed:
-                msg_box = QMessageBox(self)
-                msg_box.setIcon(QMessageBox.Warning)
-                msg_box.setWindowTitle("Лицензия")
-                msg_box.setTextFormat(Qt.RichText)
-                msg_box.setText(
-                    f"<b>Оптимизация заблокирована</b><br><br>"
-                    f"{reason}<br><br>"
-                    'Купить лицензию: '
-                    '<a href="https://aeroopt-site.pages.dev/#pricing">'
-                    'Тарифы AeroOpt</a><br><br>'
-                    "Введите ключ через меню <b>Лицензия → Активировать</b>."
-                )
-                msg_box.exec_()
-                self.log_text.append(f"{reason}")
-                return
+        if self._license is None:
+            QMessageBox.warning(self, "Лицензия", "Модуль лицензирования недоступен.")
+            return
+        allowed, reason = self._license.acquire_run_token()
+        if not allowed:
+            msg_box = QMessageBox(self)
+            msg_box.setIcon(QMessageBox.Warning)
+            msg_box.setWindowTitle("Лицензия")
+            msg_box.setTextFormat(Qt.RichText)
+            msg_box.setText(
+                f"<b>Оптимизация заблокирована</b><br><br>"
+                f"{reason}<br><br>"
+                'Купить лицензию: '
+                '<a href="https://aeroopt-site.pages.dev/#pricing">'
+                'Тарифы AeroOpt</a><br><br>'
+                "Введите ключ через меню <b>Лицензия → Активировать</b>."
+            )
+            msg_box.exec_()
+            self.log_text.append(f"{reason}")
+            return
         # ================================================================
         if not self.bodies:
             QMessageBox.warning(self, "Ошибка", "Загрузите геометрию.")
@@ -6338,12 +6405,14 @@ class MainWindow(QMainWindow, ResultsMixin):
     def _launch_doe_generation(self, interactive: bool = False):
         """Одно поколение перебора (ТЗ п.5: несколько поколений)."""
         # === лицензия (та же проверка, что и у обычной оптимизации) ===
-        if self._license is not None:
-            allowed, reason = self._license.is_calculation_allowed()
-            if not allowed:
-                QMessageBox.warning(self, "Лицензия", reason)
-                self.log_text.append(f"{reason}")
-                return
+        if self._license is None:
+            QMessageBox.warning(self, "Лицензия", "Модуль лицензирования недоступен.")
+            return
+        allowed, reason = self._license.acquire_run_token()
+        if not allowed:
+            QMessageBox.warning(self, "Лицензия", reason)
+            self.log_text.append(f"{reason}")
+            return
         cands = self._get_doe_candidates()
         if not cands:
             if interactive:
@@ -6649,6 +6718,56 @@ class MainWindow(QMainWindow, ResultsMixin):
             return
         self._load_surface(surface_file)
 
+    def _field_controls(self, mode):
+        cut = mode in ("Завихренность", "Сечение")
+        self.field_axis.setEnabled(cut)
+        self.slice_slider.setEnabled(cut or mode == "След по X")
+        self.iso_level.setEnabled(mode in ("Изобара","Изоскорость"))
+        self.wake_reference.setEnabled(mode == "След по X")
+
+    def _slide_section(self, position):
+        if self.current_volume_mesh is None:
+            self.render_flow_scene()
+        if self.current_volume_mesh is None:
+            return
+        axis = "x" if self.field_mode.currentText() == "След по X" else self.field_axis.currentText()
+        low, high = np.array(self.current_volume_mesh.bounds).reshape(3, 2)["xyz".index(axis)]
+        self.field_position.setValue(low + (high-low)*position/1000)
+        self.render_flow_scene()
+
+    def _compare_flow(self):
+        if not getattr(self, "surface_path", None):
+            QMessageBox.information(self, "Сравнение", "Откройте первую поверхность.")
+            return
+        other, _ = QFileDialog.getOpenFileName(self, "Вторая поверхность", self.latest_case_dir,
+                                               "VTK (*.vtu *.vtk *.vtp)")
+        if other:
+            self._show_comparison([self.surface_path, other])
+
+    def _flow_series(self):
+        from pathlib import Path
+        from ui.flow_compare import angle
+        folder = QFileDialog.getExistingDirectory(self, "Папка одной поляры", self.latest_case_dir or "")
+        if not folder:
+            return
+        try:
+            files = [p for p in Path(folder).rglob("surface_flow.vtu*")
+                     if p.name in ("surface_flow.vtu","surface_flow.vtu.vtu")]
+            angles = [angle(p) for p in files]
+            if (len(files)<2 or None in angles or not np.isfinite(angles).all()
+                    or len(set(angles)) != len(angles)):
+                raise ValueError("Нужны разные AOA в config.cfg и surface_flow.vtu для каждой точки.")
+            self._show_comparison(sorted(files,key=angle))
+        except Exception as exc:
+            QMessageBox.warning(self, "Серия", str(exc))
+
+    def _show_comparison(self, files):
+        from ui.flow_compare import Compare
+        try:
+            Compare(self, files).exec_()
+        except Exception as exc:
+            QMessageBox.warning(self, "Сравнение", str(exc))
+
     def _open_surface(self):
         path, _ = QFileDialog.getOpenFileName(self, "Поверхность SU2", "", "VTK (*.vtu *.vtk *.vtp)")
         if path:
@@ -6686,6 +6805,9 @@ class MainWindow(QMainWindow, ResultsMixin):
             mesh = pv.read(surface_file)
             self.latest_case_dir = os.path.dirname(surface_file)
             self.current_surface_mesh = mesh
+            self.surface_path = surface_file
+            from postprocessing.fields import result_note
+            self.flow_quality.setText(result_note(surface_file))
             self.current_volume_mesh = None
             self._flow_scene_ready = False
             self.combo_scalar.blockSignals(True)
@@ -6740,7 +6862,16 @@ class MainWindow(QMainWindow, ResultsMixin):
         field = self.combo_scalar.currentText()
         self.probe_info.clear()
         try:
-            if mode != "Поверхность":
+            if mode in ("Завихренность", "След по X", "Изобара", "Изоскорость"):
+                from postprocessing.fields import volume_view
+                if self.current_volume_mesh is None:
+                    raise ValueError("Рядом с поверхностью нужен flow.vtu")
+                surface, field = volume_view(self.current_volume_mesh, mode, self.field_axis.currentText(),
+                    self.field_position.value(), self.iso_level.value(), self.wake_reference.value())
+                if not surface.n_points:
+                    raise ValueError("Пустая изоповерхность")
+                self.plotter.add_mesh(self.current_surface_mesh, color="silver", opacity=.4)
+            elif mode != "Поверхность":
                 if self.current_volume_mesh is None:
                     raise ValueError("Откройте поверхность рядом с файлом flow.vtu")
                 surface = velocity_scene(self.current_volume_mesh, surface, mode,

@@ -191,11 +191,13 @@ def build():
     else:
         print("Готово: license_client/__init__.py найден")
 
+    if not os.path.isfile(os.path.join(lic_dir, "ed25519.pub")):
+        print("Внимание: для активации этой сборке потребуется AEROOPT_ED25519_PUBLIC_KEY.")
     # Быстрая проверка, что пакет импортируется ДО сборки.
     try:
         subprocess.check_call(
             [sys.executable, "-c",
-             "import license_client, license_client.license_checker; print('import OK')"],
+             "import license_client, license_client.license_checker, cryptography; print('import OK')"],
             cwd=project_root)
     except Exception:
         print("Ошибка: license_client не импортируется из корня проекта.")
@@ -241,10 +243,12 @@ def build():
         "--clean",
         "--noconfirm",  # перезаписывать dist/AeroOpt без вопроса
         f"--paths={project_root}",
-        # license_client — чистый Python (только стандартная библиотека),
-        # его подхватывает анализ импортов; collect-all/add-data не нужны.
+        # Only the public verification key is bundled.
+        *([f"--add-data={os.path.join(lic_dir, 'ed25519.pub')}{os.pathsep}license_client"]
+          if os.path.isfile(os.path.join(lic_dir, "ed25519.pub")) else []),
         "--hidden-import=license_client",
         "--hidden-import=license_client.license_checker",
+        "--hidden-import=cryptography.hazmat.primitives.asymmetric.ed25519",
         "--hidden-import=app_logging",
         "--collect-all=docx",
         "--collect-all=openpyxl",

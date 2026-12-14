@@ -1,32 +1,4 @@
-"""
-license_client/license_checker.py
-
-Клиент лицензирования AeroOpt (НОВАЯ ВЕРСИЯ — Cloudflare Worker + D1).
-
-Как это работает теперь:
-  1. При активации приложение шлёт POST https://<license-server>/v1/activate
-     с {license_key, hwid, hostname, os, app_version}.
-  2. Сервер (Cloudflare Worker) проверяет ключ в базе D1:
-     существует, не отозван, не истёк, есть свободный слот под HWID.
-     При первой активации HWID записывается в БД (привязка машины).
-  3. Ответ сервера подписан HMAC-SHA256 по КАНОНИЧЕСКОМУ JSON
-     (ключи отсортированы, без пробелов). Подпись проверяется встроенным
-     ключом — подделать ответ нельзя без секрета.
-  4. Раз в ~30 дней — POST /v1/heartbeat (обновляет токен и статус).
-  5. Без сети работает локальный кэш (XOR-шифрование на HWID+секрете):
-     офлайн-режим до 60 дней, после истечения лицензии — grace 7 дней.
-
-Никакого licenses.json в открытом Git больше нет: ключи генерируются
-в админке на сайте и лежат только в базе Cloudflare D1.
-
-Публичный API класса не менялся (bootstrap/activate/heartbeat/
-deactivate/is_calculation_allowed/acquire_run_token/get_status_text/
-get_activation_info) — остальной код приложения (ui/main_window.py)
-работает без правок.
-"""
-
-from __future__ import annotations
-
+"""AeroOpt license client. Ed25519 with pinned key, legacy HMAC by explicit configuration."""
 import sys as _sys
 # На Windows cp1251 не может вывести Unicode — принудительно UTF-8.
 # В PyInstaller --windowed stdout может быть None.
@@ -41,11 +13,20 @@ if _sys.platform == "win32" and hasattr(_sys.stderr, 'reconfigure'):
     except Exception:
         pass
 
+import base64
+import os
+
+# Release builds pin the base64 raw Ed25519 public key here.
+PUBLIC_KEY = ""
+_pin_file = os.path.join(os.path.dirname(__file__), "ed25519.pub")
+if os.path.isfile(_pin_file):
+    with open(_pin_file, encoding="ascii") as _pin:
+        PUBLIC_KEY = _pin.read().strip()
+
 import hashlib
 import hmac as hmac_mod
 import json
 import logging
-import os
 import platform
 import socket
 import subprocess
@@ -99,12 +80,12 @@ _SIGNED_FIELDS = (
 def _canonical(v) -> str:
     if isinstance(v, dict):
         return "{" + ",".join(
-            json.dumps(k, ensure_ascii=True) + ":" + _canonical(v[k])
+            json.dumps(k, ensure_ascii=False) + ":" + _canonical(v[k])
             for k in sorted(v.keys())
         ) + "}"
     if isinstance(v, (list, tuple)):
         return "[" + ",".join(_canonical(x) for x in v) + "]"
-    return json.dumps(v, ensure_ascii=True)
+    return json.dumps(v, ensure_ascii=False)
 
 
 class LicenseChecker:
@@ -114,7 +95,7 @@ class LicenseChecker:
         server_url  — базовый URL воркера (по умолчанию зашитый).
                       Можно переопределить переменной окружения
                       AEROOPT_LICENSE_SERVER.
-        hmac_key    — HMAC-секрет (bytes/str); по умолчанию встроенный.
+        hmac_key    — только для миграции старых серверов.
                       Можно переопределить AEROOPT_LICENSE_HMAC_KEY.
         app_version — версия приложения (для User-Agent и статистики).
     """
@@ -136,20 +117,16 @@ class LicenseChecker:
 
     # ---------------------------------------------------------------------
     def __init__(self, server_url: Optional[str] = None,
-                 hmac_key=None, app_version: str = "4.1.0"):
+                 hmac_key=None, app_version: str = "4.1.0", public_key=None):
         env_url = os.environ.get("AEROOPT_LICENSE_SERVER", "").strip()
         self._server_url = (server_url or env_url or self.DEFAULT_URL).rstrip("/")
         self._app_version = app_version
 
-        if hmac_key is not None:
-            self._hmac_key = (
-                hmac_key.encode("utf-8") if isinstance(hmac_key, str)
-                else bytes(hmac_key)
-            )
-        else:
-            env_key = os.environ.get("AEROOPT_LICENSE_HMAC_KEY", "").strip()
-            self._hmac_key = env_key.encode("utf-8") if env_key \
-                else self._decode_hmac_key()
+        self._public_key = PUBLIC_KEY or public_key or os.getenv("AEROOPT_ED25519_PUBLIC_KEY", "").strip()
+        legacy = hmac_key or os.getenv("AEROOPT_LICENSE_HMAC_KEY", "")
+        self._hmac_key = b"" if self._public_key else (
+            legacy.encode() if isinstance(legacy, str) else bytes(legacy))
+        self._proof = None
 
         # Состояние
         self.license_key: str = ""
@@ -179,28 +156,6 @@ class LicenseChecker:
                      "есть" if self.license_key else "нет", self._status.value)
         except Exception:
             log.exception("Ошибка чтения локального кэша лицензии")
-
-    # =====================================================================
-    # ОБФУСЦИРОВАННЫЙ HMAC-КЛЮЧ (XOR 0x5A, hex)
-    # =====================================================================
-    # ВНИМАНИЕ: это СИММЕТРИЧНЫЙ секрет. Он защищает ответ сервера от
-    # подделки в MITM-сценарии и от «локального сервера пиратов», но
-    # извлекается из бинаря при большом желании (как и любой вшитый ключ).
-    # Должен совпадать с wrangler secret LICENSE_HMAC_KEY на сервере.
-    # Ротация: сгенерировать новый (openssl rand -hex 32), положить в
-    # секрет воркера, пересобрать приложение с этой строкой.
-    @staticmethod
-    def _decode_hmac_key() -> bytes:
-        _enc = (
-            "6d3e6d3b6b623b6c6c69683f693f3c6c3c6a3b6369693f626938386e386f396e"
-            "626a63683869636d6b623f3b6b6a6c6f6f6e3f6e38626d6a3e6a6e3c683f3b3c"
-        )
-        _xor = 0x5A
-        try:
-            raw = bytes.fromhex(_enc)
-            return bytes(b ^ _xor for b in raw)
-        except Exception:
-            return b""
 
     # =====================================================================
     # HWID — УНИКАЛЬНЫЙ ИДЕНТИФИКАТОР МАШИНЫ
@@ -277,6 +232,7 @@ class LicenseChecker:
                 "User-Agent": f"AeroOpt/{self._app_version}",
                 "Accept": "application/json",
                 "X-AeroOpt-Client": f"python/{self._app_version}",
+                "X-AeroOpt-Signature": "Ed25519" if self._public_key else "HMAC",
             },
         )
         try:
@@ -306,7 +262,7 @@ class LicenseChecker:
     # ПРОВЕРКА ПОДПИСИ ОТВЕТА
     # =====================================================================
     def _verify_response_signature(self, data: dict, path: str = "") -> bool:
-        """Проверяет HMAC подпись ответа сервера по каноническому JSON."""
+        """Проверяет подпись ответа сервера по каноническому JSON."""
         sig = data.get("signature", "")
         if not sig:
             return False
@@ -329,6 +285,16 @@ class LicenseChecker:
                 continue
             if f in data:
                 payload[f] = data[f]
+        if getattr(self, "_public_key", ""):
+            try:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+                key = Ed25519PublicKey.from_public_bytes(base64.b64decode(self._public_key, validate=True))
+                key.verify(base64.b64decode(sig, validate=True), _canonical(payload).encode())
+                return True
+            except Exception:
+                return False
+        if not self._hmac_key:
+            return False
         expected = hmac_mod.new(
             self._hmac_key,
             _canonical(payload).encode("utf-8"),
@@ -336,8 +302,9 @@ class LicenseChecker:
         ).hexdigest()
         return hmac_mod.compare_digest(str(sig).lower(), expected.lower())
 
-    def _apply_signed_state(self, data: dict) -> None:
+    def _apply_signed_state(self, data: dict, save=True) -> None:
         """Раскладывает подписанный ответ сервера по полям и кэширует."""
+        self._proof = data.copy()
         self.license_key = str(data.get("license_key", "")).strip().upper()
         self._product = data.get("product") or data.get("plan") or ""
         self._features = list(data.get("features") or [])
@@ -347,7 +314,7 @@ class LicenseChecker:
         self._hwid_count = int(data.get("hwid_count") or 0)
         self._hwid_max = int(data.get("hwid_max") or 2)
         self._token = data.get("token") or ""
-        self._last_check_ts = time.time()
+        self._last_check_ts = data["server_ts"]
 
         status = data.get("status", "active")
         if status == "grace":
@@ -356,7 +323,8 @@ class LicenseChecker:
             self._status = LicenseStatus.EXPIRED
         else:
             self._status = LicenseStatus.ACTIVE
-        self._save_state()
+        if save:
+            self._save_state()
 
     def _online_call(self, path: str, extra: Optional[dict] = None) -> dict:
         """Вызов сервера с проверкой подписи и HWID.
@@ -372,6 +340,16 @@ class LicenseChecker:
             payload.update(extra)
         log.debug("→ %s hwid=%s… extra=%s", path,
                   (self.hwid or "")[:8], bool(extra))
+        if self._public_key:
+            try:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+                Ed25519PublicKey.from_public_bytes(base64.b64decode(self._public_key, validate=True))
+            except (ValueError, ImportError):
+                return {"ok":False, "network":False, "code":"configuration",
+                        "message":"Проверьте открытый ключ Ed25519 и пакет cryptography."}
+        if not self._public_key and not self._hmac_key:
+            return {"ok":False, "network":False, "code":"configuration",
+                    "message":"Не настроен открытый ключ Ed25519. Обратитесь к поставщику сборки."}
         data = self._api(path, payload)
         if data is None:
             log.warning("← %s: нет ответа/сеть недоступна", path)
@@ -387,8 +365,12 @@ class LicenseChecker:
             return {"ok": False, "network": False,
                     "code": "hwid_mismatch",
                     "message": "Ответ сервера относится к другой машине"}
-        if data.get("license_key") != self.license_key or not self._verify_response_signature(data, path):
-            log.error("← %s bad_signature: подпись не совпала с встроенным HMAC", path)
+        if (not data.get("license_key") or
+                (path != "/v1/trial" and data["license_key"] != self.license_key) or
+                (path == "/v1/trial" and data.get("plan") != "trial") or
+                not isinstance(data.get("server_ts"), int) or abs(time.time()-data["server_ts"]) > 300 or
+                not self._verify_response_signature(data, path)):
+            log.error("← %s bad_signature: неверная подпись", path)
             return {"ok": False, "network": False,
                     "code": "bad_signature",
                     "message": "Подпись ответа сервера неверна"}
@@ -404,7 +386,7 @@ class LicenseChecker:
         """Статус по локальному кэшу, когда сервер недоступен."""
         now = time.time()
         # Кэш протух (60 дней без контакта)
-        if (now - self._last_check_ts > self.OFFLINE_GRACE
+        if (now < self._last_check_ts - 300 or now - self._last_check_ts > self.OFFLINE_GRACE
                 or (self._offline_until and now >= self._offline_until)):
             self._status = LicenseStatus.NETWORK_ERROR
             return self._status
@@ -480,6 +462,7 @@ class LicenseChecker:
             "tk": self._token,
             "hw": self.hwid,
             "ck": self._cache_checksum(),
+            "proof": self._proof if self._status in (LicenseStatus.ACTIVE, LicenseStatus.GRACE) else None,
         }
         raw = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         encrypted = self._xor_bytes(raw.encode("utf-8"), self._make_xor_key())
@@ -509,24 +492,21 @@ class LicenseChecker:
                 self._reset_state()
                 return
 
-            self.license_key = state.get("k", "")
-            self._last_check_ts = state.get("ts", 0)
-            self._features = state.get("ft", [])
-            self._product = state.get("pr", "")
-            self._expires_at = state.get("ex")
-            self._grace_until = state.get("gu")
-            self._offline_until = state.get("ou")
-            self._hwid_count = state.get("hc", 0)
-            self._hwid_max = state.get("hm", 2)
-            self._token = state.get("tk", "")
-            try:
-                self._status = LicenseStatus(state.get("st", "no_key"))
-            except ValueError:
+            proof = state.get("proof") or {}
+            if (proof.get("hwid") == self.hwid and proof.get("license_key")
+                    and proof.get("offline_until") and proof.get("server_ts", 0) <= time.time()+300
+                    and self._verify_response_signature(proof, "/v1/heartbeat")):
+                self._apply_signed_state(proof, save=False)
+                self._offline_status()
+            else:
+                # A legacy cache supplies a key only. Require a signed online refresh.
+                self.license_key = state.get("k", "")
                 self._status = LicenseStatus.NO_KEY
         except Exception:
             self._reset_state()
 
     def _reset_state(self):
+        self._proof = None
         self.license_key = ""
         self._last_check_ts = 0.0
         self._status = LicenseStatus.NO_KEY
@@ -600,9 +580,26 @@ class LicenseChecker:
         self._save_state()
         return self._status
 
+    def start_trial(self):
+        if self.license_key and self._product != "trial" and self._status in (
+                LicenseStatus.ACTIVE, LicenseStatus.GRACE):
+            return False, "Уже активирована лицензия."
+        result = self._online_call("/v1/trial")
+        if not result["ok"]:
+            return False, result.get("message") or "Для запуска Trial подключитесь к интернету."
+        self._apply_signed_state(result["data"])
+        return True, self.get_status_text()
+
+    def reminder_days(self):
+        if not self._expires_at or self._status not in (LicenseStatus.ACTIVE, LicenseStatus.GRACE):
+            return None
+        days = int(-((time.time()-self._expires_at)//86400))
+        return days if days in (1, 3, 7) else None
+
     def activate(self, key: str) -> Tuple[bool, str]:
         """Активирует лицензионный ключ: POST /v1/activate (привязка HWID
         на сервере). Возвращает (ok, message)."""
+        previous_key = self.license_key
         try:
             self.license_key = (key or "").strip().upper()
             log.info("activate() server=%s hwid=%s…",
@@ -617,7 +614,7 @@ class LicenseChecker:
             if result.get("network"):
                 # Активация без сети невозможна (HWID нужно записать в БД)
                 log.warning("Активация без сети невозможна")
-                self.license_key = ""
+                self.license_key = previous_key
                 return False, (
                     "Нет связи с сервером лицензий. Проверьте подключение к "
                     "интернету и повторите активацию.")
@@ -626,10 +623,12 @@ class LicenseChecker:
                 result.get("code", ""), result.get("message", ""))
             log.warning("Активация отклонена: code=%s → %s",
                         result.get("code"), message)
-            self._reset_state()
-            self._status = status
+            self.license_key = previous_key
+            if not previous_key:
+                self._status = status
             return False, f"Ошибка активации: {message}"
         except Exception:
+            self.license_key = previous_key
             log.exception("Исключение в activate()")
             raise
 
@@ -694,6 +693,11 @@ class LicenseChecker:
 
     def is_calculation_allowed(self) -> Tuple[bool, str]:
         """(allowed, reason)."""
+        if (self._status == LicenseStatus.ACTIVE and self._expires_at
+                and self._expires_at <= time.time() and self._product == "personal_monthly"):
+            self.heartbeat()
+        if self._status in (LicenseStatus.ACTIVE, LicenseStatus.GRACE):
+            self._offline_status()
         if self._status == LicenseStatus.ACTIVE:
             return True, ""
         if self._status == LicenseStatus.GRACE:

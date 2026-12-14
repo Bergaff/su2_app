@@ -1,5 +1,6 @@
 """Extended beam calculation. Inputs are saved separately from the legacy spar."""
 import csv
+import numpy as np
 from PyQt5.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QFormLayout, QLabel,
                              QPushButton, QComboBox, QDoubleSpinBox, QFileDialog,
                              QTextEdit, QCheckBox, QMessageBox, QTabWidget)
@@ -94,6 +95,8 @@ class WingBeam(QDialog):
         self.tabs.addTab(self.bench, "Испытания")
         self.preview = FigureCanvasQTAgg(Figure(figsize=(6, 6), tight_layout=True))
         self.tabs.addTab(self.preview, "Грани SU2")
+        self.bending = FigureCanvasQTAgg(Figure(figsize=(6, 6), tight_layout=True))
+        self.tabs.addTab(self.bending, "Нагрузка и изгиб")
         self.initial = self.settings()
         self.changed()
         if self.mode.currentText() != "SU2":
@@ -118,6 +121,8 @@ class WingBeam(QDialog):
         self.result = None
         self.export.setEnabled(False)
         self.summary.clear()
+        self.bending.figure.clear()
+        self.bending.draw_idle()
         self.preview.figure.clear()
         self.preview.draw_idle()
         self.tabs.setTabEnabled(5, False)
@@ -245,6 +250,31 @@ class WingBeam(QDialog):
             ax.margins(x=0)
         ax.set_xlabel("От плоскости симметрии, м")
         self.graph.draw_idle()
+        from postprocessing.fields import span_distribution
+        mid, distributed = span_distribution(r["y"], r["Fz"])
+        fig = self.bending.figure
+        loads = fig.add_subplot(211)
+        loads.plot(mid, distributed, color="#146999")
+        loads.fill_between(mid, distributed, color="#146999", alpha=.13)
+        loads.set(xlabel="Расстояние от корня, м", ylabel="Средняя Fz, Н/м",
+                  title="Вертикальная нагрузка до инерционной разгрузки")
+        loads.grid(alpha=.2)
+        shape = fig.add_subplot(212, projection="3d")
+        y = r["y"]
+        scale = np.clip(.12*y[-1]/max(np.max(abs(r["w"])),1e-12),1,1000)
+        tip = geo["chord_tip"] if geo else chord
+        c = chord + (tip-chord)*y/y[-1]
+        x = np.array([-.25*c,.75*c])
+        shape.plot_surface(np.broadcast_to(side*y,x.shape), x,
+                           np.broadcast_to(scale*r["w"],x.shape), color="#349987",alpha=.85)
+        shape.plot_wireframe(np.broadcast_to(side*y,x.shape),x,np.zeros_like(x),ccount=12,
+                             linewidth=.5,color="#888888")
+        shape.set(xlabel="Y, м", ylabel="Хорда, м", zlabel="Z, м",
+                  title=f"Схема консоли · прогиб ×{scale:.2f} · без кручения и стреловидности")
+        shape.set_box_aspect((y[-1],chord,.25*y[-1]))
+        shape.set_zticks([0.,scale*r["w"][-1]] if r["w"][-1] else [0.])
+        shape.tick_params(labelsize=8)
+        self.bending.draw_idle()
         self.side = side
         self.result = r
         if self.tabs.currentIndex() == 2:
