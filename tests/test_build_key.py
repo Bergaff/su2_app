@@ -31,19 +31,38 @@ class PinTest(unittest.TestCase):
         response.geturl.return_value = build_key.LicenseChecker.DEFAULT_URL+"/v1/public_key"
         response.read.side_effect = lambda _: json.dumps(self.reply).encode()
 
-    def test_pins_once(self):
-        path = build_key.prepare(self.folder)
-        self.assertEqual(path.read_text(), self.pin)
-        self.assertEqual(build_key.prepare(self.folder), path)
-        self.request.assert_called_once()
+    def test_release_offline(self):
+        self.assertIsNone(build_key.prepare(self.folder))
+        self.assertFalse(list(self.folder.iterdir()))
+        self.request.assert_not_called()
+        os.environ["AEROOPT_ED25519_PUBLIC_KEY"] = self.pin
+        os.environ["AEROOPT_LICENSE_SERVER"] = "https://example.invalid"
+        with patch("sys.frozen", True, create=True), patch.object(
+                build_key.LicenseChecker, "_load_state"):
+            client = build_key.LicenseChecker()
+        self.assertEqual(client._server_url, client.DEFAULT_URL)
+        self.assertEqual(client._public_key, build_key.RELEASE_PUBLIC_KEY)
+        self.assertFalse(client._hmac_key)
+
+    def test_release_signature(self):
+        payload = {"algorithm": "Ed25519", "public_key": build_key.RELEASE_PUBLIC_KEY}
+        signature = "ziT5tQyUQ80UlzoUwrmUFaP/ZP4eY4/B8YzMGQ5xdrE6Bk7IkN9TgOqBA0qKPfuTfgTa+bXUgpnoAbWG9BKtCQ=="
+        build_key.validate(build_key.RELEASE_PUBLIC_KEY).verify(
+            base64.b64decode(signature), json.dumps(payload, separators=(",", ":")).encode())
+
+    def test_remote_diagnostic(self):
+        self.assertEqual(build_key.obtain(build_key.LicenseChecker.DEFAULT_URL), self.pin)
 
     def test_corruption(self):
         self.reply["signature"] = base64.b64encode(bytes(64)).decode()
         with self.assertRaises(InvalidSignature):
-            build_key.prepare(self.folder)
+            build_key.obtain(build_key.LicenseChecker.DEFAULT_URL)
         self.assertFalse(list(self.folder.iterdir()))
 
     def test_manual(self):
+        os.environ["AEROOPT_LICENSE_SERVER"] = "https://example.invalid"
+        with self.assertRaises(ValueError):
+            build_key.prepare(self.folder)
         os.environ["AEROOPT_ED25519_PUBLIC_KEY"] = self.pin
         build_key.prepare(self.folder)
         os.environ["AEROOPT_ED25519_PUBLIC_KEY"] = "different"

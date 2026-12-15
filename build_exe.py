@@ -223,19 +223,12 @@ def build():
         print(f"Готово: {name} импортирован.")
 
     from license_client.build_key import prepare
-    from urllib.error import URLError, HTTPError
     try:
         public_key = prepare(lic_dir)
-        print(f"Готово: открытый ключ Ed25519 будет включён в сборку ({public_key}).")
-    except (URLError, TimeoutError) as exc:
-        if isinstance(exc, HTTPError) and exc.code in (404, 503):
-            reason = ("Worker не обновлён (HTTP 404)" if exc.code == 404
-                      else "на сервере не настроен Ed25519 (HTTP 503)")
-            print("Запустите Setup_License_Server.bat в aeroopt-site и дождитесь Server verified.")
+        if public_key:
+            print(f"Готово: ключ собственного сервера {public_key} будет включён в сборку.")
         else:
-            reason = str(exc)
-            print("Проверьте доступ к серверу или укажите доверенный license_client/ed25519.pub.")
-        raise SystemExit(f"Сборка остановлена до изменения dist. Не получен открытый ключ: {reason}") from None
+            print("Готово: открытый ключ Ed25519 встроен в AeroOpt.")
     except Exception as exc:
         raise SystemExit(f"Проверьте открытый ключ Ed25519 ({type(exc).__name__}): {exc}") from exc
 
@@ -279,8 +272,7 @@ def build():
         "--noconfirm",  # перезаписывать dist/AeroOpt без вопроса
         f"--paths={project_root}",
         # Only the public verification key is bundled.
-        *([f"--add-data={os.path.join(lic_dir, 'ed25519.pub')}{os.pathsep}license_client"]
-          if os.path.isfile(os.path.join(lic_dir, "ed25519.pub")) else []),
+        *([f"--add-data={public_key}{os.pathsep}license_client"] if public_key else []),
         "--hidden-import=license_client",
         "--hidden-import=license_client.license_checker",
         "--hidden-import=cryptography.hazmat.primitives.asymmetric.ed25519",
