@@ -84,7 +84,7 @@ def _rmtree_force(path, attempts=6, delay=0.7):
 
 
 def _prepare_dist(project_root):
-    """Освобождает dist\AeroOpt перед сборкой. True — можно собирать.
+    """Освобождает dist/AeroOpt перед сборкой. True — можно собирать.
 
     Если удалить не выходит, папка ПЕРЕИМЕНОВЫВАЕТСЯ: переименование
     каталога Windows разрешает даже при занятом файле внутри, поэтому
@@ -193,16 +193,36 @@ def build():
 
     if not os.path.isfile(os.path.join(lic_dir, "ed25519.pub")):
         print("Внимание: для активации этой сборке потребуется AEROOPT_ED25519_PUBLIC_KEY.")
-    # Быстрая проверка, что пакет импортируется ДО сборки.
+    # Используем тот же интерпретатор для pip, проверки Ed25519 и PyInstaller.
+    from importlib.metadata import PackageNotFoundError, version
     try:
-        subprocess.check_call(
-            [sys.executable, "-c",
-             "import license_client, license_client.license_checker, cryptography; print('import OK')"],
-            cwd=project_root)
-    except Exception:
-        print("Ошибка: license_client не импортируется из корня проекта.")
-        print("   Ожидается: <project>/license_client/__init__.py и license_checker.py")
-        return
+        crypto_major = int(version("cryptography").split(".", 1)[0])
+    except PackageNotFoundError:
+        crypto_major = 0
+
+    if crypto_major < 41:
+        print(f"Установка cryptography для {sys.executable}...", flush=True)
+        install = [sys.executable, "-m", "pip", "install", "-r", "requirements-license.txt"]
+        try:
+            subprocess.check_call(install, cwd=project_root)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"Не удалось установить cryptography: {exc}")
+            print("Выполните из корня проекта:", subprocess.list2cmdline(install))
+            raise SystemExit(1)
+
+    # После pip проверяем импорт в новом процессе, включая нативный модуль.
+    checks = [
+        ("cryptography (Ed25519)",
+         "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey"),
+        ("license_client", "from license_client.license_checker import LicenseChecker, LicenseStatus"),
+    ]
+    for name, check in checks:
+        try:
+            subprocess.check_call([sys.executable, "-c", check], cwd=project_root)
+        except (OSError, subprocess.CalledProcessError):
+            print(f"Ошибка импорта {name} в {sys.executable}. Подробности выше.")
+            raise SystemExit(1)
+        print(f"Готово: {name} импортирован.")
 
     entry = "su2_gui.py"
     if not os.path.isfile(os.path.join(project_root, entry)):
