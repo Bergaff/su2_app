@@ -191,8 +191,6 @@ def build():
     else:
         print("Готово: license_client/__init__.py найден")
 
-    if not os.path.isfile(os.path.join(lic_dir, "ed25519.pub")):
-        print("Внимание: для активации этой сборке потребуется AEROOPT_ED25519_PUBLIC_KEY.")
     # Используем тот же интерпретатор для pip, проверки Ed25519 и PyInstaller.
     from importlib.metadata import PackageNotFoundError, version
     try:
@@ -223,6 +221,18 @@ def build():
             print(f"Ошибка импорта {name} в {sys.executable}. Подробности выше.")
             raise SystemExit(1)
         print(f"Готово: {name} импортирован.")
+
+    from license_client.build_key import prepare
+    from urllib.error import URLError
+    try:
+        public_key = prepare(lic_dir)
+        print(f"Готово: открытый ключ Ed25519 будет включён в сборку ({public_key}).")
+    except URLError as exc:
+        print(f"Внимание: сервер лицензий не выдал открытый ключ ({exc}).")
+        print("Для активации запустите Setup_License_Server.bat в aeroopt-site и повторите сборку.")
+        print("Без ключа в сборке для активации потребуется AEROOPT_ED25519_PUBLIC_KEY.")
+    except Exception as exc:
+        raise SystemExit(f"Проверьте открытый ключ Ed25519 ({type(exc).__name__}): {exc}") from exc
 
     entry = "su2_gui.py"
     if not os.path.isfile(os.path.join(project_root, entry)):

@@ -30,3 +30,7 @@ tests/_tmp_*/
 
 # официальные 3D-сетки SU2 (качаются official_cases.downloader, крупные файлы)
 official_cases/meshes/
+
+# Local public pin fetched by build_exe.py
+license_client/ed25519.pub
+*.jwk
