@@ -2582,7 +2582,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                     "Ключ не введён.")
                 return
 
-            logger.info("Попытка активации ключа: %s", key)
+            logger.info("Попытка активации лицензии")
 
             # Сетевой запрос (до ~20 с) — показываем курсор ожидания
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -2619,9 +2619,8 @@ class MainWindow(QMainWindow, ResultsMixin):
                 QMessageBox.warning(
                     self, "Активация лицензии",
                     f"Не удалось активировать ключ.\n\n{message}\n\n"
-                    "Если ключ введён верно, но ошибка повторяется — "
-                    "напишите на sales@aeroopt.app "
-                    "(с приложением лога сессии).")
+                    "При обращении в поддержку укажите текст ошибки. "
+                    "Не отправляйте ключ лицензии и полный журнал.")
         except Exception:
             logger.exception("Необработанное исключение в _show_activate_dialog")
             try:

@@ -223,14 +223,19 @@ def build():
         print(f"Готово: {name} импортирован.")
 
     from license_client.build_key import prepare
-    from urllib.error import URLError
+    from urllib.error import URLError, HTTPError
     try:
         public_key = prepare(lic_dir)
         print(f"Готово: открытый ключ Ed25519 будет включён в сборку ({public_key}).")
-    except URLError as exc:
-        print(f"Внимание: сервер лицензий не выдал открытый ключ ({exc}).")
-        print("Для активации запустите Setup_License_Server.bat в aeroopt-site и повторите сборку.")
-        print("Без ключа в сборке для активации потребуется AEROOPT_ED25519_PUBLIC_KEY.")
+    except (URLError, TimeoutError) as exc:
+        if isinstance(exc, HTTPError) and exc.code in (404, 503):
+            reason = ("Worker не обновлён (HTTP 404)" if exc.code == 404
+                      else "на сервере не настроен Ed25519 (HTTP 503)")
+            print("Запустите Setup_License_Server.bat в aeroopt-site и дождитесь Server verified.")
+        else:
+            reason = str(exc)
+            print("Проверьте доступ к серверу или укажите доверенный license_client/ed25519.pub.")
+        raise SystemExit(f"Сборка остановлена до изменения dist. Не получен открытый ключ: {reason}") from None
     except Exception as exc:
         raise SystemExit(f"Проверьте открытый ключ Ed25519 ({type(exc).__name__}): {exc}") from exc
 
