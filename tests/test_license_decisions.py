@@ -60,6 +60,24 @@ class Decisions(unittest.TestCase):
         self.assertNotEqual(c._status, LicenseStatus.HWID_LIMIT)
         self.assertNotEqual(c._status, LicenseStatus.INVALID)
 
+    def test_refresh_once(self):
+        c = self.client
+        c._online_call.side_effect = [
+            {"ok":False,"code":"bad_token"},
+            {"ok":True,"data":{"token":"new","license_key":"test","status":"active","server_ts":time.time()}},
+            {"ok":True}]
+        self.assertTrue(c.acquire_run_token()[0])
+        self.assertEqual(c._online_call.call_count,3)
+        c._online_call.assert_called_with("/v1/run_token",{"token":"new"})
+
+    def test_no_offline_fallback_after_rejection(self):
+        for failure in ({"network":True},{"code":"bad_signature"},{"code":"deactivated"}):
+            self.setUp()
+            c = self.client
+            c._online_call.side_effect = [{"ok":False,"code":"bad_token"},{"ok":False,**failure}]
+            self.assertFalse(c.acquire_run_token()[0])
+            self.assertEqual(c._online_call.call_count,2)
+
     def test_release_offline(self):
         self.assertFalse(self.client.deactivate()[0])
         self.client._reset_state.assert_called_once()

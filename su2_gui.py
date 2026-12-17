@@ -18,6 +18,11 @@ su2_gui.py — Точка входа AeroOpt v4.0.
         __init__.py
         main_window.py      ← MainWindow + main()
 """
+import sys
+if __name__ == "__main__" and sys.argv[1:2] == ["--mesh-worker"]:
+    from mesh.isolated import child
+    raise SystemExit(child(sys.argv[2]))
+
 import app_logging
 app_logging.setup()
 try:

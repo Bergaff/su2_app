@@ -22,7 +22,7 @@ class MeshCancelled(Exception):
 
 
 class MeshWorker(QThread):
-    """Запускает generate_mesh_impl в отдельном потоке.
+    """Следит за отдельным процессом генерации, передаёт прогресс и отмену.
 
     Параметры:
         stl_paths    — список путей к STL-файлам
@@ -36,8 +36,9 @@ class MeshWorker(QThread):
 
     def __init__(self, stl_paths, quality_text="Средняя", parent=None,
                  use_symmetry: bool = False,
-                 symmetry_planes: list = None):
+                 symmetry_planes: list = None, domain=None):
         super().__init__(parent)
+        self.domain = domain
         self.stl_paths = list(stl_paths) if stl_paths else []
         self.quality_text = quality_text
         self._cancel_requested = False
@@ -76,17 +77,12 @@ class MeshWorker(QThread):
                 False, "Не удалось импортировать mesh.gmsh_generator.")
             return
         try:
-            # === T1: пробрасываем плоскости симметрии ==================
-            ok, msg = generate_mesh_impl(
-                self.stl_paths,
-                quality_text=self.quality_text,
-                progress_cb=self._progress_cb,
-                cancel_cb=self._check_cancel,
-                use_symmetry=self.use_symmetry,
-                symmetry_planes=self.symmetry_planes,
-                log_cb=self._log_cb,
-            )
-            # ==========================================================
+            from mesh.isolated import run_job
+            job = dict(stl_paths=self.stl_paths, quality_text=self.quality_text,
+                       use_symmetry=self.use_symmetry, symmetry_planes=self.symmetry_planes,
+                       domain=self.domain)
+            ok, msg = run_job(job, self._progress_cb, self._log_cb,
+                              lambda: self._cancel_requested)
         except MeshCancelled as e:
             self.finished_signal.emit(False, str(e))
             return

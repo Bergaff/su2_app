@@ -329,6 +329,9 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
                 is_out |= np.abs(centroids[:, _ax] - _lo) < tol
             if _ax not in _skip_hi:
                 is_out |= np.abs(centroids[:, _ax] - _hi) < tol
+        boundary = kwargs.get("domain")
+        if boundary is not None:
+            is_out = boundary.level(centroids) > .94
         # === T1: плоскости симметрии (XY=Z=0, XZ=Y=0, YZ=X=0) =========
         # Проверяем для каждой включённой плоскости — если треугольник
         # лежит на этой плоскости, относим к соответствующему маркеру.
@@ -569,8 +572,7 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
     _body_cloud = kwargs.get("body_points", None)
     _h_near_kw = kwargs.get("h_near", None)
     if _body_cloud is not None and len(_body_cloud) and airfoil_tris:
-        # Чистый numpy без scipy: расстояния чанками (тест требует,
-        # чтобы проверка не зависела молча от внешних библиотек).
+        # Поиск по уникальным вершинам. Без scipy остаётся блочный вариант.
         try:
             _af_idx = np.asarray(
                 [[int(x) for x in line.split()[1:4]] for line in airfoil_tris],
@@ -581,15 +583,17 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
             # после triangulate() может быть перенумерован — расстояния
             # становятся мусором (замер: plane_wing, Точная — 55485
             # «ложных стенок» 1.17 км2 на честной сетке).
-            _vtx_air = vol_pts[_af_idx.reshape(-1)].astype(float)
-            _d_air = np.empty(len(_vtx_air), dtype=float)
-            _chunk = 256
-            for _c0 in range(0, len(_vtx_air), _chunk):
-                _c1 = min(_c0 + _chunk, len(_vtx_air))
-                _diff = _vtx_air[_c0:_c1, None, :] - _cloud_air[None, :, :]
-                _d_air[_c0:_c1] = np.sqrt(
-                    (_diff * _diff).sum(axis=2)).min(axis=1)
-            _d_air = _d_air.reshape(len(_af_idx), 3).max(axis=1)
+            unique, inverse = np.unique(_af_idx.ravel(), return_inverse=True)
+            _vtx_air = vol_pts[unique].astype(float)
+            if HAS_SCIPY:
+                distances = cKDTree(_cloud_air).query(_vtx_air)[0]
+            else:
+                distances = np.empty(len(unique))
+                chunk = max(1, min(256, 1000000 // len(_cloud_air)))
+                for start in range(0, len(unique), chunk):
+                    diff = _vtx_air[start:start+chunk,None,:] - _cloud_air[None,:,:]
+                    distances[start:start+chunk] = np.linalg.norm(diff,axis=2).min(axis=1)
+            _d_air = distances[inverse].reshape(-1,3).max(axis=1)
             _tol_air = (3.0 * _h_near_kw + 0.05) if _h_near_kw else 0.3
             _bad_air = _d_air > _tol_air
             if _bad_air.any():
@@ -803,7 +807,7 @@ def _dense_body_cloud(body_meshes, spacing, cap=600000):
 
 def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=None,
                        cancel_cb=None, use_symmetry=False,
-                       symmetry_planes=None, log_cb=None):
+                       symmetry_planes=None, log_cb=None, domain=None):
     """Основная функция генерации сетки.
 
     progress_cb(percent:int, stage:str) — вызывается по ходу генерации;
@@ -822,6 +826,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
     """
     # Сброс вердикта прошлой генерации. Изменяем на месте: объект общий
     # с solver/workers.py, переопределение имени разъединило бы их.
+    MESH_DIAGNOSIS["rebuild_notes"] = []
     MESH_DIAGNOSIS["body_fitted"] = True
     MESH_DIAGNOSIS["unresolved"] = []
     MESH_DIAGNOSIS["flat"] = []
@@ -877,21 +882,22 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
         for fi, path in enumerate(stl_paths):
             check_cancel()
             if not os.path.exists(path):
-                continue
+                return False, f"Отсутствует компонент {path}"
             try:
                 m = pv.read(path).triangulate().clean(tolerance=1e-5)
-                if m.n_cells > 0:
-                    body_meshes.append(m)
-                    print(f"   Готово: {os.path.basename(path)}: {m.n_cells} граней")
-                    try:
-                        _ext = np.asarray(m.points).max(axis=0) - \
-                            np.asarray(m.points).min(axis=0)
-                        body_thinness.append(
-                            (os.path.basename(path), float(np.min(_ext))))
-                    except Exception:
-                        pass
+                if not m.n_cells:
+                    return False, f"Пустой компонент {path}"
+                body_meshes.append(m)
+                print(f"   Готово: {os.path.basename(path)}: {m.n_cells} граней")
+                try:
+                    _ext = np.asarray(m.points).max(axis=0) - \
+                        np.asarray(m.points).min(axis=0)
+                    body_thinness.append(
+                        (os.path.basename(path), float(np.min(_ext))))
+                except Exception:
+                    pass
             except Exception as e:
-                print(f"   x Ошибка обработки {path}: {e}")
+                return False, f"Ошибка обработки {path}: {e}"
             report(2 + int(6 * (fi + 1) / n_files), "Загрузка поверхностей")
 
         if not body_meshes:
@@ -900,9 +906,39 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
         check_cancel()
         report(10, "Анализ габаритов геометрии")
 
+        if domain and domain.get('rebuild'):
+            from mesh.preflight import rebuild
+            for i, mesh in enumerate(body_meshes):
+                report(11, "Приближённое восстановление оболочки")
+                body_meshes[i], pitch = rebuild(mesh, domain['rebuild'])
+                changes = np.asarray(body_meshes[i].bounds)-np.asarray(mesh.bounds)
+                k = int(np.abs(changes).argmax())
+                axis = ('X min','X max','Y min','Y max','Z min','Z max')[k]
+                note = (f"Компонент {i+1}, шаг {pitch:.5g} м. "
+                        f"Наибольшее изменение границы {axis} "
+                        f"с {mesh.bounds[k]:.5g} до {body_meshes[i].bounds[k]:.5g} м.")
+                MESH_DIAGNOSIS["rebuild_notes"].append(note)
+                say(note)
+        from mesh.preflight import intersection
+        for i, mesh in enumerate(body_meshes):
+            report(12, f"Поиск самопересечений компонента {i+1}")
+            pair = intersection(mesh)
+            if pair:
+                advice = ("После восстановления остались пересечения. Измените разрешение или исправьте STL в CAD."
+                          if domain and domain.get("rebuild") else
+                          "Исправьте STL в CAD или включите приближённое восстановление в Mesh. Проверьте тонкие детали перед расчётом.")
+                msg = (f"Компонент {i+1} содержит пересекающиеся или касающиеся "
+                       f"грани {pair[0]} и {pair[1]} после очистки. {advice}")
+                say(msg)
+                return False, msg
         all_pts = np.vstack([m.points for m in body_meshes])
         body_min = all_pts.min(axis=0)
         body_max = all_pts.max(axis=0)
+        boundary = None
+        if domain and domain.get('shape', 'auto') != 'auto':
+            from mesh.domain import Domain
+            boundary = Domain.create(domain, body_min, body_max)
+            say(f"Внешняя граница {boundary.shape}, габариты XYZ в метрах {2*boundary.half}")
         body_size = np.max(body_max - body_min)
         if body_size < 1e-6:
             return False, "Геометрия вырождена (нулевой размер)"
@@ -1107,7 +1143,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             try:
                 _bf = build_body_fitted_grid(
                     body_meshes, body_min, body_max, margin, log=body_log,
-                    target_edge=h_near)
+                    target_edge=h_near, **({"domain": boundary} if boundary else {}))
             except Exception as _e:
                 say(f"Внимание: телооблекающая сетка не построена "
                     f"({type(_e).__name__}: {_e}) — строится картезианская "
@@ -1138,11 +1174,11 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             # 474348 гранях вместо 22898 TetGen перестаёт восстанавливать
             # тело (граней в маркере airfoil 12367 -> 3530), ячейка у тела
             # становится втрое крупнее, и оперение разрешается хуже.
-            say("Внимание: при телооблекающей сетке её густоту задаёт "
-                "плотность поверхности тел, а не пресет качества. "
-                "Переключение качества почти не меняет сетку: на этом "
-                "самолёте «Точная» вместо «Средней» дала +2% тетраэдров.")
+            say("При облегающей сетке на разрешение влияют "
+                "плотность исходной поверхности и алгоритм генерации. Сравните размеры ячеек у тела.")
         else:
+            if boundary or (domain and domain.get("rebuild")):
+                return False, "Не удалось построить облегающую сетку выбранной области. Проверьте журнал Gmsh и TetGen."
             # === Проверка разрешающей способности ============================
             #
             # Сетка строится вырезанием ячеек фона: ячейка удаляется, если её
@@ -1748,7 +1784,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                     stl_paths, quality_text=quality_text,
                     progress_cb=progress_cb, cancel_cb=cancel_cb,
                     use_symmetry=False, symmetry_planes=[],
-                    log_cb=log_cb)
+                    log_cb=log_cb, domain=domain)
 
 
         check_cancel()
@@ -1851,7 +1887,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             except Exception:
                 _body_cloud_kw = None
             write_su2(grid, surface, su2_path,
-                      log_cb=say,
+                      log_cb=say, domain=boundary,
                       use_symmetry=use_symmetry,
                       symmetry_planes=symmetry_planes,
                       pre_clip_points=_pre_clip_pts
@@ -1871,7 +1907,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                 return generate_mesh_impl(stl_paths, quality_text,
                                           use_symmetry=False,
                                           symmetry_planes=[],
-                                          log_cb=log_cb)
+                                          log_cb=log_cb, domain=domain)
             return False, str(e)
 
         if os.path.exists(su2_path):

@@ -437,74 +437,71 @@ class AeroPlotCanvas(FigureCanvas):
 # Главное окно
 # ---------------------------------------------------------------------------
 class _ButtonTextFitFilter(QObject):
-    """Сжимает шрифт QPushButton, если текст не влезает в кнопку.
-
-    Фильтр ставится на QApplication и ловит Resize/Show всех кнопок
-    (включая диалоги). При нехватке ширины размер шрифта уменьшается
-    от базового (11px, как в стиле окна) до 7px; при расширении кнопки
-    возвращается обратно. Стиль кнопки не затирается: размер шрифта
-    дописывается к исходному styleSheet — под стиль приложения
-    (font-size задаётся в CSS, поэтому QFont/QSetFont здесь не работает).
-    """
-
-    BASE_PX = 11
-    MIN_PX = 7
-
+    """Wrap labels using actual font metrics and keep the original text."""
     def eventFilter(self, obj, event):
-        try:
-            if (event.type() in (QEvent.Resize, QEvent.Show)
-                    and isinstance(obj, QPushButton)):
+        if event.type() in (QEvent.Show, QEvent.Resize, QEvent.FontChange, QEvent.Paint) and isinstance(obj, QPushButton):
+            if obj.text() and obj.width() > 0:
                 self._fit(obj)
-        except Exception:
-            pass
         return False
 
     @staticmethod
     def _fit(btn):
-        text = btn.text()
-        if not text:
+        if getattr(btn, '_fitting', False):
             return
-        w = btn.width()
-        if w <= 0:
+        key = (btn.text(),btn.width(),btn.font().key(),bool(btn.menu()),btn.icon().isNull())
+        if key == getattr(btn, '_fit_key', None):
             return
-        avail = w - 26                 # паддинги 12px + рамка 1px с двух сторон
-        if btn.menu() is not None:
-            avail -= 16                # стрелка раскрывающегося меню
-        if avail <= 20:
-            return
-        base = btn.property("_fit_base_px")
-        if base is None:
-            base = _ButtonTextFitFilter.BASE_PX
-            btn.setProperty("_fit_base_px", base)
-        base_style = btn.property("_fit_base_style")
-        if base_style is None:
-            base_style = btn.styleSheet() or ""
-            btn.setProperty("_fit_base_style", base_style)
-        cur = btn.property("_fit_cur_px")
-        probe = QFont(btn.font())
-        probe.setPixelSize(int(base))
-        if QFontMetrics(probe).horizontalAdvance(text) <= avail:
-            # Влезает базовым — снять сжатие, если оно было.
-            if cur is not None and int(cur) != int(base):
-                btn.setStyleSheet(base_style)
-                btn.setProperty("_fit_cur_px", None)
-            return
-        size = int(cur) if cur else int(base)
-        size = min(size, int(base))
-        while size > _ButtonTextFitFilter.MIN_PX:
-            probe.setPixelSize(size)
-            if QFontMetrics(probe).horizontalAdvance(text) <= avail:
-                break
-            size -= 1
-        if cur is None or int(cur) != size:
-            add = ("font-size: %dpx;" % size)
-            btn.setStyleSheet((base_style + "\n" if base_style else "") + add)
-            btn.setProperty("_fit_cur_px", size)
+        btn._fitting = True
+        try:
+            if btn.text() != getattr(btn,'_wrapped',None):
+                btn._original = btn.text()
+                btn._min_height = btn.minimumHeight()
+            metrics = btn.fontMetrics()
+            padding = 26 + (16 if btn.menu() else 0)
+            longest = max((metrics.horizontalAdvance(t) for t in btn._original.split()),default=0)
+            required = min(btn.maximumWidth(),longest+padding+4)
+            if btn.minimumWidth() < required:
+                btn.setMinimumWidth(required)
+            width = btn.width()-padding
+            if not btn.icon().isNull():
+                width -= btn.iconSize().width()+5
+            if width < 18:
+                return
+            lines = []
+            for part in btn._original.split('\n'):
+                line = ''
+                for word in part.split():
+                    candidate = (line+' '+word).strip()
+                    if line and metrics.horizontalAdvance(candidate)>width:
+                        lines.append(line)
+                        line = ''
+                    while len(word)>1 and metrics.horizontalAdvance(word)>width:
+                        n = len(word)-1
+                        while n>1 and metrics.horizontalAdvance(word[:n])>width:
+                            n -= 1
+                        lines.append(word[:n])
+                        word = word[n:]
+                    line = (line+' '+word).strip()
+                lines.append(line)
+            btn._wrapped = '\n'.join(lines)
+            if btn.text()!=btn._wrapped:
+                btn.setText(btn._wrapped)
+            height = max(btn._min_height,metrics.lineSpacing()*len(lines)+14)
+            if btn.maximumHeight() < height and len(lines)>1:
+                btn.setMaximumHeight(height)
+            btn.setMinimumHeight(min(height,btn.maximumHeight()))
+            btn._fit_key = (btn.text(),*key[1:])
+        finally:
+            btn._fitting = False
 
 
-class MainWindow(QMainWindow, ResultsMixin):
+from ui.model_tools import ModelTools, hint
+
+
+class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def __init__(self):
         super().__init__()
+        self.setAcceptDrops(True)
         self.setWindowTitle("AeroOpt v4.0")
         self.setGeometry(50, 50, 1750, 1050)
         self.setStyleSheet("""
@@ -563,10 +560,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             }
         """)
 
-        # Текст кнопок не должен выходить за границы кнопок: при
-        # нехватке ширины шрифт кнопки сжимается автоматически (и
-        # возвращается обратно при расширении). Фильтр на QApplication —
-        # покрывает и диалоги.
+        # Перенос подписей на кнопках в окне и диалогах.
         _app = QApplication.instance()
         if _app is not None:
             self._btn_fit_filter = _ButtonTextFitFilter(self)
@@ -772,6 +766,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         phys_rib_lay.addStretch()
         self.ribbon.addTab(tab_physics_ribbon, "Физика и Правила")
 
+        for button in self.ribbon.findChildren(QPushButton):
+            button.setMinimumWidth(button.sizeHint().width()+10)
         main_layout.addWidget(self.ribbon)
 
         # ==================== ОСНОВНОЙ СПЛИТТЕР =======================
@@ -880,9 +876,14 @@ class MainWindow(QMainWindow, ResultsMixin):
         fc_group = QGroupBox("Полётные условия (Flight Conditions)")
         fc_lay = QFormLayout(fc_group)
 
+        fc_lay.addRow(hint("Здесь задают условия обтекания для SU2. Скорость и высота определяют число Маха и состояние воздуха по ISA. Угол атаки задаёт направление потока. Пресет подставляет пример режима. Проверьте числа и нажмите «Применить условия полёта»."))
         self.combo_flight_preset = QComboBox()
         for name in list_flight_presets():
             self.combo_flight_preset.addItem(name)
+        for i in range(self.combo_flight_preset.count()):
+            preset = FLIGHT_PRESETS[self.combo_flight_preset.itemText(i)]
+            self.combo_flight_preset.setItemData(i, f"{preset.speed_m_s:g} м/с · {preset.altitude_m:g} м · {preset.aoa_deg:g}°", Qt.ToolTipRole)
+        self.combo_flight_preset.setCurrentIndex(self.combo_flight_preset.count()-1)
         self.combo_flight_preset.currentTextChanged.connect(self.on_flight_preset_changed)
         fc_lay.addRow("Пресет:", self.combo_flight_preset)
 
@@ -917,6 +918,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         fc_lay.addRow("Угол атаки:", self.input_aoa)
 
         self.lbl_isa = QLabel("—")
+        self.lbl_isa.setWordWrap(True)
         self.lbl_isa.setStyleSheet("color:#2E5A78; font-weight:bold;")
         self.lbl_isa.setToolTip(
             "Параметры стандартной атмосферы для текущей высоты: "
@@ -930,7 +932,7 @@ class MainWindow(QMainWindow, ResultsMixin):
 
         # Кнопка применения — без неё изменения в self.flight не пишутся
         # (раньше изменения подхватывались сразу; теперь явный «commit»)
-        self.btn_apply_flight = QPushButton("Готово: Применить условия полёта")
+        self.btn_apply_flight = QPushButton("Применить условия полёта")
         self.btn_apply_flight.setToolTip(
             "Применить введённые скорость/высоту/AoA к текущей сессии расчёта. "
             "До нажатия изменения только отображаются в полях."
@@ -953,7 +955,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             "в этих единицах», а «Применить» пересчитывает уже загруженную\n"
             "геометрию в метры. Повторное нажатие с тем же выбором ничего\n"
             "не меняет. Расчёт всегда идёт в метрах."))
-        units_row = QHBoxLayout()
+        units_row = QVBoxLayout()
         self.combo_model_units = QComboBox()
         for _lbl, _f in _CAD_SCALE_CHOICES:
             self.combo_model_units.addItem(_lbl, _f)
@@ -984,6 +986,15 @@ class MainWindow(QMainWindow, ResultsMixin):
         pg_lay.addWidget(self.combo_preset)
         pg_lay.addWidget(btn_load_preset_rules)
         rules_lay.addWidget(preset_group)
+        rule_help = hint("")
+        def show_rules(name):
+            rules = PRESETS[name]().rules
+            rule_help.setText("«Загрузить» заменит текущие ограничения. В набор входят " +
+                              ", ".join(r.name for r in rules) + ".")
+        if self.combo_preset.count():
+            self.combo_preset.currentTextChanged.connect(show_rules)
+            show_rules(self.combo_preset.currentText())
+        rules_lay.addWidget(rule_help)
 
         self.rules_table = QTableWidget(0, 6)
         self.rules_table.setHorizontalHeaderLabels(["Имя", "Параметр", "Условие", "Значение", "Тип", "Вкл"])
@@ -1030,7 +1041,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         wizard_group = QGroupBox("Помощник импорта (Import Wizard)")
         wiz_lay = QVBoxLayout(wizard_group)
         # Сокращённый текст + кнопка «? Помощь» с подробной подсказкой
-        wiz_short = QLabel("Загрузите геометрию, задайте роль и переходите к Mesh.")
+        wiz_short = hint("Перетащите STL или CAD в окно, задайте роль компонента и откройте Mesh 1.")
         wiz_short.setStyleSheet("font-size: 10px; color: #2c4257;")
         wiz_lay.addWidget(wiz_short)
         btn_wiz_help = QPushButton("Помощь")
@@ -1094,8 +1105,8 @@ class MainWindow(QMainWindow, ResultsMixin):
                 self.btn_add_official.setEnabled(False)
                 self.btn_add_official.setToolTip(
                     "Нет официальных 3D-кейсов с доступной сеткой.")
-        btn_load_lay.addWidget(self.btn_add_official)
         lay3.addLayout(btn_load_lay)
+        lay3.addWidget(self.btn_add_official)
         simplify_layout = QHBoxLayout()
         self.btn_simplify_simple = QPushButton("Упростить (грубо)")
         self.btn_simplify_simple.clicked.connect(lambda: self.simplify_geometry(level="simple"))
@@ -1130,11 +1141,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.btn_remove = QPushButton("Удалить")
         self.btn_remove.clicked.connect(self.remove_body)
         tool_layout.addWidget(self.btn_remove)
-        for axis in ['x', 'y', 'z']:
-            btn = QPushButton(f"{axis.upper()} +90°")
-            btn.clicked.connect(lambda checked, a=axis: self.rotate_selected(a, 90))
-            tool_layout.addWidget(btn)
         lay3.addLayout(tool_layout)
+        self.transform_controls(lay3)
         cad_group = QGroupBox("Direct CAD Import (STEP/IGES/BREP…)")
         cad_lay = QVBoxLayout(cad_group)
         self.chk_cad_split = QCheckBox("Разбирать сборку на отдельные детали")
@@ -1394,7 +1402,13 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.combo_mesh_quality.currentTextChanged.connect(self.on_mesh_quality_changed)
         q_lay.addRow("Качество:", self.combo_mesh_quality)
         q_lay.addRow("Инфо:", self.lbl_mesh_info)
+        q_lay.addRow(hint("Грубая — для проверки геометрии, средняя — для первого расчёта, точная — для сравнения с предыдущей сеткой. У поверхности разрешение зависит от исходного STL."))
         lay8.addWidget(q_group)
+        self.mesh_controls(lay8)
+        self.stop_mesh = QPushButton("Остановить генерацию")
+        self.stop_mesh.setEnabled(False)
+        self.stop_mesh.clicked.connect(lambda: self._mesh_worker and self._mesh_worker.cancel())
+        lay8.addWidget(self.stop_mesh)
 
         # === T1-визуал: Плоскости симметрии (XY/XZ/YZ) ================
         sym_group = QGroupBox("Плоскости симметрии")
@@ -1414,6 +1428,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             btn = QPushButton(f"＋ {plane.upper()}")
             btn.setToolTip(f"Добавить плоскость {plane.upper()} (через начало координат)")
             btn.clicked.connect(lambda checked=False, p=plane: self._add_symmetry_plane(p))
+            btn.setMinimumWidth(75)
             sym_btns.addWidget(btn)
         sym_btns.addStretch()
         sym_lay.addLayout(sym_btns)
@@ -1981,14 +1996,10 @@ class MainWindow(QMainWindow, ResultsMixin):
         plotter_layout.setContentsMargins(0, 0, 0, 0)
         self.plotter = QtInteractor(self.plotter_widget)
         self.plotter.add_axes()
-        try:
-            self.plotter.enable_point_picking(
-                callback=self.on_3d_pick, show_message=False,
-                picker='point', left_clicking=True)
-        except Exception:
-            pass
         self._plot_interactor = getattr(self.plotter, "interactor", None) \
             or self.plotter
+        self._plot_interactor.setAcceptDrops(False)
+        self._plot_interactor.installEventFilter(self)
         plotter_layout.addWidget(self._plot_interactor)
         self.right_splitter.addWidget(self.plotter_widget)
 
@@ -2002,6 +2013,10 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
         log_lay_in.addWidget(self.log_text)
+        import app_logging
+        open_logs = QPushButton("Открыть папку журналов")
+        open_logs.clicked.connect(lambda: app_logging.open_log_folder())
+        log_lay_in.addWidget(open_logs)
         self.btn_clear_log = QPushButton("Очистить лог")
         self.btn_clear_log.setToolTip("Удаляет все сообщения из окна лога")
         self.btn_clear_log.clicked.connect(self.clear_log)
@@ -2267,10 +2282,13 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.update_isa()
         self.log_text.append(
             f"Пресет полётных условий: {preset_name} "
-            f"(примените кнопкой «Готово: Применить условия полёта»)"
+            f"(примените кнопкой «Применить условия полёта»)"
         )
 
     def on_flight_field_changed(self, *_args):
+        self.combo_flight_preset.blockSignals(True)
+        self.combo_flight_preset.setCurrentIndex(self.combo_flight_preset.count()-1)
+        self.combo_flight_preset.blockSignals(False)
         # При ручном изменении просто обновляем ISA-метку,
         # но НЕ применяем self.flight (для этого отдельная кнопка)
         self.update_isa()
@@ -3109,6 +3127,8 @@ class MainWindow(QMainWindow, ResultsMixin):
         if not selected_items:
             return
         item = selected_items[0]
+        if item != self.item_components:
+            self.hide_gizmo()
 
         # узел 'Active Parts' больше не существует, но оставленная
         # проверка на parent == self.item_active_bodies теперь не сработает.
@@ -3234,8 +3254,10 @@ class MainWindow(QMainWindow, ResultsMixin):
                 except Exception:
                     pass
         data = {
+            "domain": self.domain_options(),
+            "steps": [self.move_step.value(),self.angle_step.value()],
             "bodies": [
-                {"name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
+                {"pose":b.get("pose"), "name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
                  "role": b["role"],
                  "visible": b.get("visible", True)}
                 for b in self.bodies
@@ -3383,21 +3405,33 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.project_saved = not recovery
 
     def _apply_project(self, data):
+        self.hide_gizmo()
         self.plotter.clear()
         self.plotter.add_axes()
         self.bodies.clear()
         self.next_body_id = 0
+        domain = data.get("domain", {})
+        self.domain_shape.setCurrentIndex(max(0,self.domain_shape.findData(domain.get("shape","auto"))))
+        self.domain_radius.setValue(domain.get("radius",0))
+        self.domain_length.setValue(domain.get("length",0))
+        self.repair.setChecked(bool(domain.get("rebuild")))
+        self.samples.setValue(domain.get("rebuild") or 220)
+        move, angle = data.get("steps",[.01,5])
+        self.move_step.setValue(move)
+        self.angle_step.setValue(angle)
         for item in data.get("bodies", []):
             if os.path.exists(item.get("path", "")):
                 try:
                     mesh = pv.read(item["path"])
+                    if item.get("pose"):
+                        mesh = mesh.transform(np.asarray(item["pose"]),inplace=False)
                     role = item.get("role", "other")
                     color = ROLE_COLORS.get(role, (0.5, 0.5, 0.5))
                     actor = self.plotter.add_mesh(mesh, color=color, opacity=0.8,
                                                   show_edges=True)
                     self.bodies.append({
                         "id": self.next_body_id, "name": item["name"],
-                        "path": item["path"], "role": role,
+                        "path": item["path"], "role": role, "pose":item.get("pose") or np.eye(4).tolist(),
                         "visible": item.get("visible", True), "color": color,
                         "mesh": mesh, "actor": actor,
                     })
@@ -3574,9 +3608,9 @@ class MainWindow(QMainWindow, ResultsMixin):
         # use_symmetry=True без списка подставлялся "xz", и проект
         # открывался уже с разрезанной пополам моделью.
         planes_to_restore = data.get("symmetry_planes")
-        if planes_to_restore and hasattr(self, "_symmetry_planes"):
+        if hasattr(self, "_symmetry_planes"):
             self._symmetry_planes = []  # очищаем актёров
-            for ax in planes_to_restore:
+            for ax in planes_to_restore or []:
                 if ax in ("xy", "xz", "yz") and \
                         not any(p["axis"] == ax for p in self._symmetry_planes):
                     self._symmetry_planes.append(
@@ -3663,6 +3697,8 @@ class MainWindow(QMainWindow, ResultsMixin):
     # UI-ОБРАБОТЧИКИ КОМПОНЕНТОВ
     # =============================================================
     def on_mesh_quality_changed(self, *args):
+        if self.mesh_ready or self._meshing:
+            self.invalidate_mesh("изменено качество сетки")
         q = self.combo_mesh_quality.currentText()
         if "Грубая" in q:
             self.lbl_mesh_info.setText("~15-30 сек")
@@ -3673,6 +3709,8 @@ class MainWindow(QMainWindow, ResultsMixin):
 
     def select_and_highlight_body(self, index):
         self.current_selected_body_index = index
+        if 0 <= index < len(self.bodies):
+            self.show_gizmo(self.bodies[index])
         for i, b in enumerate(self.bodies):
             if b.get("actor"):
                 try:
@@ -4270,6 +4308,7 @@ class MainWindow(QMainWindow, ResultsMixin):
     # ТАБЛИЦА ТЕЛ
     # =============================================================
     def update_bodies_table(self):
+        self.hide_gizmo()
         self.bodies_table.setRowCount(0)
         for body in self.bodies:
             row = self.bodies_table.rowCount()
@@ -4331,6 +4370,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         строится по объединённой поверхности (mesh/bodyfit_tetgen.py),
         поэтому повторное нажатие просто возвращает раздельный вид.
         """
+        self.hide_gizmo()
         # Повторное нажатие — вернуть раздельный вид.
         if self.unified_actor is not None:
             try:
@@ -4448,27 +4488,6 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.plotter.render()
         self.invalidate_mesh("удалены компоненты")
 
-    def rotate_selected(self, axis, angle):
-        idx = self.bodies_table.currentRow()
-        if idx < 0 or idx >= len(self.bodies):
-            return
-        body = self.bodies[idx]
-        c = body["mesh"].center
-        if axis == 'x':
-            rotated = body["mesh"].rotate_x(angle, point=c, inplace=False)
-        elif axis == 'y':
-            rotated = body["mesh"].rotate_y(angle, point=c, inplace=False)
-        else:
-            rotated = body["mesh"].rotate_z(angle, point=c, inplace=False)
-        body["mesh"] = rotated
-        if body.get("actor"):
-            self.plotter.remove_actor(body["actor"])
-        body["actor"] = self.plotter.add_mesh(body["mesh"], color=body["color"],
-                                              opacity=0.8, show_edges=True)
-        # КАМЕРУ НЕ СБРАСЫВАЕМ — пользователь останется на своём виде
-        self.plotter.render()
-        self.invalidate_mesh("компонент повёрнут")
-
     def simplify_geometry(self, level="medium"):
         idx = self.bodies_table.currentRow()
         if idx < 0 or idx >= len(self.bodies):
@@ -4499,6 +4518,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                 WORK_DIR_BASE, f"_body_{body['id']}_{body['role']}_simplified.stl")
             os.makedirs(WORK_DIR_BASE, exist_ok=True)
             simplified.save(body["path"])
+            body.pop("pose",None)
             body["actor"] = self.plotter.add_mesh(
                 simplified, color=body["color"], opacity=0.6, show_edges=True)
             # КАМЕРУ НЕ СБРАСЫВАЕМ
@@ -5030,6 +5050,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                     new_mesh, color=body["color"], opacity=0.8, show_edges=True)
                 body["mesh"] = new_mesh
                 body["path"] = healed_path
+                body.pop("pose",None)
                 self.plotter.render()
             except Exception as e:
                 log(f"Внимание: Не удалось обновить сцену: {e}")
@@ -5105,6 +5126,13 @@ class MainWindow(QMainWindow, ResultsMixin):
                                  msg + "\n\nПостройте сетку заново.")
             self.mesh_ready = False
             return False
+        from config.settings import MESH_DIAGNOSIS
+        notes = MESH_DIAGNOSIS.get("rebuild_notes", [])
+        if notes and QMessageBox.question(
+                self, "Сетка по приближённой оболочке",
+                "\n".join(notes[:6]) + "\nМогли исчезнуть тонкие детали. Выполнить черновой расчёт?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return False
         # Картезианская сетка пригодна для запуска, но точность может снизиться.
         note = mesh_quality_note()
         if note:
@@ -5115,6 +5143,10 @@ class MainWindow(QMainWindow, ResultsMixin):
     def invalidate_mesh(self, reason="геометрия изменена"):
         if getattr(self, "mb_w", None):
             self._balance_changed()
+        if self._meshing and self._mesh_worker:
+            self._mesh_worker.cancel()
+        if self.mesh_ready:
+            self.plotter.remove_actor("volume_mesh", reset_camera=False)
         self.mesh_ready = False
         if hasattr(self, "btn_run"):
             self.btn_run.setEnabled(False)
@@ -5128,6 +5160,7 @@ class MainWindow(QMainWindow, ResultsMixin):
     def make_mesh_from_bodies(self):
         if self._meshing:
             return
+        self.hide_gizmo()
         self.btn_make_mesh.setEnabled(False)
         self.ribbon_btn_mesh.setEnabled(False)
         self.btn_run.setEnabled(False)
@@ -5162,8 +5195,8 @@ class MainWindow(QMainWindow, ResultsMixin):
                 )
             except Exception as e:
                 self.log_text.append(f"  Ошибка: {b['name']}: {e}")
-        if not stl_paths:
-            QMessageBox.critical(self, "Ошибка", "Не удалось сохранить геометрию.")
+        if len(stl_paths) != len(visible):
+            QMessageBox.critical(self, "Ошибка", "Не удалось сохранить все компоненты.")
             self.btn_make_mesh.setEnabled(True)
             self.ribbon_btn_mesh.setEnabled(True)
             return
@@ -5190,22 +5223,10 @@ class MainWindow(QMainWindow, ResultsMixin):
         # добавлена: отдельной галочки больше нет.
         sym_planes_for_mesh = list(self.get_symmetry_planes())
         use_sym_for_mesh = bool(sym_planes_for_mesh)
-        try:
-            self._mesh_worker = MeshWorker(
-                stl_paths, quality, parent=self,
-                use_symmetry=use_sym_for_mesh,
-                symmetry_planes=sym_planes_for_mesh,
-            )
-        except TypeError:
-            # Старая сигнатура MeshWorker без новых параметров
-            try:
-                self._mesh_worker = MeshWorker(
-                    stl_paths, quality, parent=self,
-                    use_symmetry=use_sym_for_mesh,
-                )
-            except TypeError:
-                self._mesh_worker = MeshWorker(stl_paths, quality, parent=self)
-        # ================================================================
+        self._mesh_worker = MeshWorker(
+            stl_paths, quality, parent=self, use_symmetry=use_sym_for_mesh,
+            symmetry_planes=sym_planes_for_mesh, domain=self.domain_options())
+        self.stop_mesh.setEnabled(True)
         self._mesh_worker.setProperty("stl_paths", stl_paths)
         self._connect_mesh_log(self._mesh_worker)
         self._mesh_worker.progress_signal.connect(self.on_mesh_progress)
@@ -5248,10 +5269,14 @@ class MainWindow(QMainWindow, ResultsMixin):
                 self._last_logged_pct = percent
 
     def on_mesh_finished(self, ok, msg, stl_paths):
+        if self._mesh_worker and self._mesh_worker._cancel_requested:
+            ok, msg = False, "Построение отменено."
         self._meshing = False
+        self.stop_mesh.setEnabled(False)
         self.progress.setVisible(False)
         self._clock_end()
         if self._mesh_worker:
+            self._mesh_worker.wait()
             self._mesh_worker.deleteLater()
             self._mesh_worker = None
         for p in stl_paths or []:
@@ -5287,6 +5312,7 @@ class MainWindow(QMainWindow, ResultsMixin):
             except Exception:
                 pass
             try:
+                self.hide_gizmo()
                 self.plotter.clear()
                 self.plotter.add_axes()
                 for b in self.bodies:
@@ -5298,7 +5324,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                         mesh_preview = pv.read(PREVIEW_MESH)
                         self.plotter.add_mesh(
                             mesh_preview, color="lightblue", opacity=0.15,
-                            show_edges=True, name="volume_mesh")
+                            show_edges=True, name="volume_mesh", pickable=False)
                         self.log_text.append(
                             f"Отображена сетка: {mesh_preview.n_cells} ячеек")
                     except Exception as e:
@@ -5320,7 +5346,8 @@ class MainWindow(QMainWindow, ResultsMixin):
             self.log_text.append("=" * 50)
             self.lbl_su2_status.setText("Ошибка построения сетки!")
             self.lbl_su2_status.setStyleSheet("color: #9B2C2C; font-weight: bold;")
-            QMessageBox.critical(self, "Ошибка генерации сетки", msg)
+            if msg != "Построение отменено.":
+                QMessageBox.critical(self, "Ошибка генерации сетки", msg)
         self.btn_make_mesh.setEnabled(True)
         self.ribbon_btn_mesh.setEnabled(True)
 
@@ -5553,7 +5580,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         ok, msg = self._license.acquire_run_token()
         if not ok:
             QMessageBox.warning(
-                self, "Лицензия", f"Не удалось получить run_token:\n{msg}")
+                self, "Лицензия", f"Не удалось подтвердить запуск расчёта.\n{msg}")
             self.log_text.append(f"{msg}")
             return
         # ok=True (или offline в grace) — продолжаем
@@ -6115,13 +6142,15 @@ class MainWindow(QMainWindow, ResultsMixin):
                 stl_paths.append(path)
             except Exception:
                 pass
-        if not stl_paths:
-            self.opt_worker.geometry_ready()
+        if not stl_paths or len(stl_paths) != len(visible):
+            self.log_text.append("Оптимизация остановлена. Не удалось подготовить все тела.")
+            self.opt_worker.stop()
             return
         self._meshing = True
         self._mesh_worker = MeshWorker(stl_paths,
                                        self.combo_mesh_quality.currentText(),
                                        parent=self,
+                                       domain=self.domain_options(),
                                        symmetry_planes=self.get_symmetry_plane_axes())
         self._connect_mesh_log(self._mesh_worker)
         self._mesh_worker.progress_signal.connect(
@@ -6138,10 +6167,14 @@ class MainWindow(QMainWindow, ResultsMixin):
             except Exception:
                 pass
         if self._mesh_worker:
+            self._mesh_worker.wait()
             self._mesh_worker.deleteLater()
             self._mesh_worker = None
         if not ok:
             self.log_text.append(f"Внимание: Опт. сетка не построена: {msg}")
+            if self.opt_worker:
+                self.opt_worker.stop()
+            return
         if self.opt_worker:
             self.opt_worker.geometry_ready()
 
@@ -6830,6 +6863,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                 saved_camera = self.plotter.camera.copy()
             except Exception:
                 saved_camera = None
+        self.hide_gizmo()
         self.plotter.clear()
         self.plotter.add_axes()
         for b in self.bodies:
@@ -7436,7 +7470,7 @@ class MainWindow(QMainWindow, ResultsMixin):
         self.input_alt.setValue(int(self.flight.altitude_m))
         self.input_aoa.setValue(self.flight.aoa_deg)
         if hasattr(self, 'combo_flight_preset'):
-            self.combo_flight_preset.setCurrentIndex(0)
+            self.combo_flight_preset.setCurrentIndex(self.combo_flight_preset.count()-1)
         self.update_isa()
 
         # Крыло
@@ -7481,6 +7515,13 @@ class MainWindow(QMainWindow, ResultsMixin):
         # Решатель
         self.combo_solver.setCurrentIndex(0)
         self.combo_mesh_quality.setCurrentIndex(1)
+        self.domain_shape.setCurrentIndex(0)
+        self.domain_length.setValue(0)
+        self.domain_radius.setValue(0)
+        self.repair.setChecked(False)
+        self.samples.setValue(220)
+        self.move_step.setValue(.01)
+        self.angle_step.setValue(5)
 
         # Нагрузка CPU/GPU
         self.slider_cpu_load.setValue(50)
@@ -7554,6 +7595,7 @@ class MainWindow(QMainWindow, ResultsMixin):
                 and self._adapt_worker.isRunning():
             self._adapt_worker.wait(5000)
         if hasattr(self, 'plotter'):
+            self.hide_gizmo()
             self.plotter.close()
         event.accept()
 

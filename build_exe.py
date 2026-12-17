@@ -208,6 +208,14 @@ def build():
             print("Выполните из корня проекта:", subprocess.list2cmdline(install))
             raise SystemExit(1)
 
+    try:
+        pv_version = tuple(map(int,version("pyvista").split(".")[:2]))
+    except (PackageNotFoundError,ValueError):
+        pv_version = ()
+    if pv_version < (0,49):
+        print("Для манипулятора и восстановления STL нужен PyVista 0.49 или новее.")
+        subprocess.check_call([sys.executable,"-m","pip","install","pyvista>=0.49"],cwd=project_root)
+
     # После pip проверяем импорт в новом процессе, включая нативный модуль.
     checks = [
         ("cryptography (Ed25519)",
@@ -281,6 +289,7 @@ def build():
         "--collect-all=openpyxl",
         # Тяжёлые научные пакеты (не связаны с лицензией) — как было.
         "--hidden-import=pyvista",
+        "--hidden-import=pyvista.plotting.affine_widget",
         "--hidden-import=vtk",
         "--hidden-import=matplotlib",
         "--hidden-import=scipy.spatial.transform._rotation_groups",

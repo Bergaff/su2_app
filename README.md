@@ -32,7 +32,7 @@ AeroOpt — настольное приложение для расчёта об
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install PyQt5 pyvista pyvistaqt numpy scipy matplotlib psutil
+.\.venv\Scripts\python.exe -m pip install PyQt5 "pyvista>=0.49" pyvistaqt numpy scipy matplotlib psutil
 .\.venv\Scripts\python.exe -m pip install gmsh tetgen trimesh manifold3d
 .\.venv\Scripts\python.exe -m pip install -r requirements-office.txt -r requirements-license.txt
 .\.venv\Scripts\python.exe main.py

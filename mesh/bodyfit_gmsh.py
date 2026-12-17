@@ -290,7 +290,7 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
                                 min_recovery=DEFAULT_MIN_RECOVERY, log=print,
                                 target_edge=None, max_surface_faces=400_000,
                                 body_pts=None, body_faces=None,
-                                thin_zones=None, h_thin=None):
+                                thin_zones=None, h_thin=None, domain=None):
     """Телооблегающая сетка через gmsh с гладким полем размера.
 
     ``body_pts``/``body_faces`` — уже готовая объединённая поверхность тела
@@ -365,7 +365,7 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
                     "строю по исходной триангуляции" % e)
 
     # Габариты расчётной области (те же, что у картезианского/TetGen-пути).
-    bounds = _bt.farfield_bounds(body_min, body_max, margin)
+    bounds = domain.bounds if domain else _bt.farfield_bounds(body_min, body_max, margin)
 
     h_near, h_far, dist_far, sampling = _size_field_params(
         bounds, body_min, body_max, target_edge)
@@ -389,7 +389,7 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
         grid, body_keys, boundary_ratio = _gmsh_mesh(
             _gmsh_tmp.name, body_pts, body_faces, bounds,
             h_near, h_far, dist_far, sampling, log=log,
-            thin_zones=thin_zones, h_thin=h_thin)
+            thin_zones=thin_zones, h_thin=h_thin, domain=domain)
     except Exception as e:                              # pragma: no cover
         log("   Внимание: gmsh не построил сетку (%s: %s) — пробую TetGen."
             % (type(e).__name__, e))
@@ -495,7 +495,7 @@ def _select_thin_surface_tags(thin_zones, box_surf_tags, tol=0.0):
 
 def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
                h_near, h_far, dist_far, sampling, log=print,
-               thin_zones=None, h_thin=None):
+               thin_zones=None, h_thin=None, domain=None):
     """Сам вызов gmsh: короб + embed тела + поле размера + generate(3).
 
     Возвращает ``(grid, body_keys, boundary_ratio)`` или бросает исключение.
@@ -543,6 +543,8 @@ def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
             gmsh.option.setNumber("Mesh.MeshSizeMin", 0.5 * _h_min)
         except Exception:
             pass
+        if domain and domain.shape != 'cube':
+            h_far = min(h_far, domain.half[1] / 3)
         gmsh.option.setNumber("Mesh.MeshSizeMax", h_far)
         # Качество ячеек: без оптимизатора gmsh отдаёт сырой тетраэдральный
         # меш (Delaunay/фронтальный), и на телооблекающей поверхности с
@@ -573,7 +575,7 @@ def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
         gmsh.model.add("bodyfit_gmsh")
 
         # Расчётный короб.
-        box = gmsh.model.occ.addBox(x0, y0, z0, x1 - x0, y1 - y0, z1 - z0)
+        box = domain.occ(gmsh.model.occ) if domain else gmsh.model.occ.addBox(x0, y0, z0, x1 - x0, y1 - y0, z1 - z0)
         gmsh.model.occ.synchronize()
         box_vol = box
 

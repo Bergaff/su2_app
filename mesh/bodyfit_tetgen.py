@@ -914,7 +914,7 @@ def _tetgen_tetrahedralize(tg, switches, bgmesh=None, log=print):
 
 def tetrahedralize_plc(body_pts, body_faces, bounds,
                        min_ratio=2.0, max_volume=None, h_box=None,
-                       bgmesh=None, log=print):
+                       bgmesh=None, log=print, domain=None):
     """Триангулировать PLC «тело + короб».
 
     Ключ Y (nobisect) обязателен — без него теряются грани тела.
@@ -927,7 +927,10 @@ def tetrahedralize_plc(body_pts, body_faces, bounds,
                  bounds[5] - bounds[4])
     if not h_box or h_box <= 0:
         h_box = extent / 12.0
-    box_pts, box_faces = box_surface(bounds, h_box)
+    if domain and domain.shape != 'cube':
+        box_pts, box_faces = domain.surface()
+    else:
+        box_pts, box_faces = box_surface(bounds, h_box)
     if box_pts is None or len(box_faces) == 0:
         return None, None
 
@@ -1176,7 +1179,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                            min_ratio=2.0, max_volume=None,
                            min_recovery=DEFAULT_MIN_RECOVERY, log=print,
                            target_edge=None, max_surface_faces=400_000,
-                           size_field=False):
+                           size_field=False, domain=None):
     """Построить телообтекающую сетку.
 
     ``target_edge`` — целевой шаг у тела (приходит из пресета качества).
@@ -1265,7 +1268,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                 log("   Внимание: уплотнить поверхность не удалось (%s), "
                     "сетка строится по исходной триангуляции" % e)
 
-    bounds = farfield_bounds(body_min, body_max, margin)
+    bounds = domain.bounds if domain else farfield_bounds(body_min, body_max, margin)
 
     # --- gmsh-путь с гладким полем размера (2-й порядок сходится) ---------
     # Пробуем первым: gmsh строит плавный переход «мелко у тела -> крупно у
@@ -1280,7 +1283,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                 target_edge=target_edge, max_surface_faces=max_surface_faces,
                 min_recovery=min_recovery, body_pts=body_pts,
                 body_faces=body_faces,
-                thin_zones=thin_zones, h_thin=h_thin)
+                thin_zones=thin_zones, h_thin=h_thin, domain=domain)
             if _gmsh is not None:
                 log("   Готово: телооблекающая сетка построена gmsh "
                     "(%d тетраэдров)" % _gmsh["n_tets"])
@@ -1312,10 +1315,11 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
             "сохраняется, ячейки у тела определяет плотность поверхности).")
         bgmesh = None
 
+    log("TetGen — построение объёмной сетки")
     points, tets = tetrahedralize_plc(body_pts, body_faces, bounds,
                                       min_ratio=min_ratio,
                                       max_volume=max_volume,
-                                      bgmesh=bgmesh, log=log)
+                                      bgmesh=bgmesh, log=log, domain=domain)
     if points is None or len(tets) == 0:
         log("Внимание: TetGen не вернул объёмных элементов.")
         return None
