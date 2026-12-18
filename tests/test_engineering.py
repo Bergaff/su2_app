@@ -132,6 +132,70 @@ class Tests(unittest.TestCase):
             w.project_saved = True
             w.close()
 
+    def test_compact_workspace(self):
+        from ui import i18n, workspace
+        from PyQt5.QtCore import Qt, QPoint, QPointF, QTimer
+        from PyQt5.QtGui import QWheelEvent
+        from PyQt5.QtWidgets import QPlainTextEdit
+        app = QApplication.instance() or QApplication([])
+        plot = Mock(interactor=QWidget())
+        with patch.object(mw, "QtInteractor", return_value=plot), \
+             patch.object(mw, "_LICENSE_AVAILABLE", False), \
+             patch.object(mw.MainWindow, "_check_pending_session"), \
+             patch.object(mw.MainWindow, "_check_first_launch"), \
+             patch.object(i18n, "_LANGUAGE", "ru"), patch.object(i18n,"QSettings"):
+            w=mw.MainWindow()
+            w.resize(1024,690)
+            w.show()
+            app.processEvents()
+            self.assertLessEqual(w.width(),1024)
+            self.assertIn("кПа",w.lbl_isa.text())
+            w.input_speed.setValue(72)
+            self.assertTrue(w.btn_apply_flight.isEnabled())
+            w.btn_apply_flight.click()
+            self.assertFalse(w.btn_apply_flight.isEnabled())
+            preset=w.combo_flight_preset
+            preset.setCurrentIndex(0)
+            speed=w.input_speed.value()
+            preset.setCurrentIndex(preset.count()-1)
+            self.assertEqual(w.input_speed.value(),speed)
+            scroll=w._settings_scroll.verticalScrollBar()
+            scroll.setValue(0)
+            for field in [w.input_speed,preset]:
+                event=QWheelEvent(QPointF(4,4),QPointF(10,10),QPoint(0,-40),
+                                  QPoint(0,-120),Qt.NoButton,Qt.NoModifier,
+                                  Qt.ScrollUpdate,False)
+                app.sendEvent(field,event)
+            self.assertGreater(scroll.value(),0)
+            self.assertEqual(w.input_speed.value(),speed)
+            self.assertEqual(preset.currentIndex(),preset.count()-1)
+            orig=w.combo_solver.currentText()
+            for code,unit,btn in [('en','kPa','Build'),('ru','кПа','Построить')]:
+                i18n.set_language(w,code)
+                app.processEvents()
+                self.assertIn(unit,w.lbl_isa.text())
+                self.assertEqual(w.build_now.text(),btn)
+                self.assertEqual(w.combo_solver.currentText(),orig)
+            workspace.start_tour(w)
+            for i in range(5):
+                app.processEvents()
+                self.assertEqual(w.tour.index,i)
+                self.assertTrue(w.rect().contains(w.tour.card.geometry()))
+                w.tour.next.click()
+            self.assertIsNone(w.tour)
+            self.assertEqual(w.tree.currentItem(),w.item_rules)
+            seen=[]
+            def inspect():
+                dialog=app.activeModalWidget()
+                text=dialog.findChild(QPlainTextEdit)
+                seen.append(text.verticalScrollBar().maximum()>0 and text.toPlainText().endswith("END"))
+                dialog.reject()
+            QTimer.singleShot(30,inspect)
+            workspace.report_error(w,"CFD",workspace.cfd_error(3,"NaN\n"*500+"END"))
+            self.assertEqual(seen,[True])
+            w.project_saved=True
+            w.close()
+
     def test_project(self):
         app = QApplication.instance() or QApplication([])
         plot = Mock(interactor=QWidget())

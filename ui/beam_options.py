@@ -3,9 +3,10 @@ from pathlib import Path
 import json
 import numpy as np
 from PyQt5.QtCore import QSignalBlocker
-from PyQt5.QtWidgets import (QWidget, QFormLayout, QLineEdit, QCheckBox, QComboBox,
+from PyQt5.QtWidgets import (QWidget, QFormLayout, QLineEdit, QCheckBox,
                              QGridLayout, QLabel, QVBoxLayout, QTextEdit, QPushButton,
                              QFileDialog, QDoubleSpinBox, QGroupBox, QMessageBox)
+from ui.i18n import Combo as QComboBox
 from physics.laminate import IM7
 from physics.wing_beam import tip_test
 

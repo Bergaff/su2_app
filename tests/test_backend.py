@@ -2195,9 +2195,12 @@ print("== проверка происхождения не зависит от s
 # cKDTree импортируется под try/except: при отсутствии scipy проверка
 # происхождения молча отключалась, и симметрия снова съедала стенку.
 _gm2 = open("mesh/gmsh_generator.py", encoding="utf-8").read()
-_i_sym_block = _gm2.index("def classify_and_append")
-_i_sym_end = _gm2.index("if len(airfoil_tris) == 0:")
-_sym_code = _gm2[_i_sym_block:_i_sym_end]
+# Only classify_and_append checks provenance. Later void detection has an
+# independent optional scipy accelerator with a NumPy fallback.
+import ast
+_classifier = next(n for n in ast.walk(ast.parse(_gm2))
+                   if isinstance(n, ast.FunctionDef) and n.name == "classify_and_append")
+_sym_code = ast.get_source_segment(_gm2, _classifier)
 check("в классификации маркеров нет cKDTree",
       "cKDTree" not in _sym_code)
 check("индекс точек до резки строится без внешних библиотек",

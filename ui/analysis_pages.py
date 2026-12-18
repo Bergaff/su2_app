@@ -19,11 +19,12 @@ ui/analysis_pages.py — страницы панели настроек для �
 from __future__ import annotations
 
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+    QAbstractItemView, QCheckBox, QDoubleSpinBox, QFormLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
 )
+from ui.i18n import Combo as QComboBox
 
 from postprocessing.report import TEMPLATES
 

@@ -1,9 +1,10 @@
 """Анализ завершённых режимов в отдельном окне."""
 from pathlib import Path
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                             QTableWidget, QTableWidgetItem, QComboBox, QDoubleSpinBox,
+                             QTableWidget, QTableWidgetItem, QDoubleSpinBox,
                              QTabWidget, QLineEdit, QPlainTextEdit, QWidget, QFileDialog,
-                             QMessageBox, QAbstractItemView, QGridLayout, QCheckBox)
+                             QMessageBox, QAbstractItemView, QHeaderView, QGridLayout, QCheckBox)
+from ui.i18n import Combo as QComboBox
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from postprocessing import engineering as eng
@@ -33,7 +34,8 @@ def fill(t, headers, rows):
         for j, v in enumerate(row):
             text = "—" if v is None else f"{v:.5g}" if isinstance(v, float) else str(v)
             t.setItem(i, j, QTableWidgetItem(text))
-    t.resizeColumnsToContents()
+    t.horizontalHeader().setMinimumSectionSize(65)
+    t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
 
 
 def button(title, fn):

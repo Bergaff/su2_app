@@ -2,12 +2,28 @@
 import os
 import numpy as np
 from PyQt5.QtCore import QEvent, Qt, QTimer
-from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+from PyQt5.QtWidgets import (QCheckBox, QDoubleSpinBox, QFormLayout,
                              QGridLayout, QGroupBox, QLabel, QPushButton, QSpinBox)
+from ui.i18n import Combo as QComboBox
+
+
+class HintLabel(QLabel):
+    """Qt form layouts can underestimate wrapped rows inside a scroll area."""
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_text()
+
+    def setText(self, text):
+        super().setText(text)
+        self.fit_text()
+
+    def fit_text(self):
+        if self.width()>50:
+            self.setMinimumHeight(max(0,self.heightForWidth(self.width())))
 
 
 def hint(text):
-    label = QLabel(text)
+    label = HintLabel(text)
     label.setWordWrap(True)
     return label
 

@@ -56,7 +56,7 @@ from ui.analysis_pages import preset_table_params
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QTextEdit, QGroupBox, QFileDialog, QMessageBox,
-    QProgressBar, QTableWidget, QTableWidgetItem, QComboBox, QCheckBox,
+    QProgressBar, QGridLayout, QTableWidget, QTableWidgetItem, QCheckBox,
     QSpinBox, QDoubleSpinBox, QFormLayout, QRadioButton, QButtonGroup,
     QTabWidget, QLineEdit, QDialog, QDialogButtonBox, QMenu,
     QSplitter, QScrollArea, QTreeWidget, QTreeWidgetItem, QStackedWidget,
@@ -496,6 +496,8 @@ class _ButtonTextFitFilter(QObject):
 
 
 from ui.model_tools import ModelTools, hint
+from ui import workspace
+from ui.i18n import Combo as QComboBox, tr
 
 
 class MainWindow(ModelTools, QMainWindow, ResultsMixin):
@@ -503,7 +505,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         super().__init__()
         self.setAcceptDrops(True)
         self.setWindowTitle("AeroOpt v4.0")
-        self.setGeometry(50, 50, 1750, 1050)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1560,screen.width()-18),min(960,screen.height()-58))
+        self.move(screen.center()-self.rect().center())
         self.setStyleSheet("""
             QMainWindow { background-color: #F2F3F5; }
             QTreeWidget {
@@ -691,84 +695,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         main_layout = QVBoxLayout(main_central_widget)
         main_layout.setContentsMargins(5, 5, 5, 5)
 
-        # ==================== РИББОН ==================================
-        self.ribbon = QTabWidget()
-        self.ribbon.setMaximumHeight(115)
-        self.ribbon.setStyleSheet("""
-            QTabWidget::pane { border: 1px solid #C3CBD5; background-color: #F7F8F9; }
-            QTabBar::tab { padding: 4px 15px; font-weight: bold; }
-        """)
-
-        # 1. Главная
-        tab_home = QWidget()
-        home_lay = QHBoxLayout(tab_home)
-        home_lay.setContentsMargins(5, 5, 5, 5)
-        btn_open = QPushButton("Открыть проект")
-        btn_open.clicked.connect(self.load_project)
-        btn_save = QPushButton("Сохранить")
-        btn_save.clicked.connect(self.save_project)
-        btn_save_as = QPushButton("Сохранить как…")
-        btn_save_as.clicked.connect(self.save_project_as)
-        btn_mesh_build = QPushButton("Построить сетку")
-        btn_mesh_build.clicked.connect(self.make_mesh_from_bodies)
-        btn_run_sol = QPushButton("Запустить расчёт")
-        btn_run_sol.clicked.connect(self.start_calculation)
-        self.ribbon_btn_run = btn_run_sol
-        btn_pause_sol = QPushButton("Пауза")
-        btn_pause_sol.clicked.connect(self.pause_calculation)
-        self.ribbon_btn_pause = btn_pause_sol
-        btn_resume_sol = QPushButton("Продолжить")
-        btn_resume_sol.clicked.connect(self.resume_calculation)
-        self.ribbon_btn_resume = btn_resume_sol
-        btn_cancel_sol = QPushButton("Отмена")
-        btn_cancel_sol.clicked.connect(self.cancel_calculation)
-        self.ribbon_btn_cancel = btn_cancel_sol
-        for btn in [btn_open, btn_save, btn_save_as, btn_mesh_build, btn_run_sol,
-                    btn_pause_sol, btn_resume_sol, btn_cancel_sol]:
-            home_lay.addWidget(btn)
-        self.ribbon_btn_mesh = btn_mesh_build
-        home_lay.addStretch()
-        self.ribbon.addTab(tab_home, "Главная (Home)")
-
-        # 2. Геометрия
-        tab_geometry_ribbon = QWidget()
-        geom_rib_lay = QHBoxLayout(tab_geometry_ribbon)
-        geom_rib_lay.setContentsMargins(5, 5, 5, 5)
-        btn_gen_aircraft = QPushButton("Полный самолет")
-        btn_gen_aircraft.clicked.connect(self.generate_full_aircraft)
-        btn_gen_w = QPushButton("Создать крыло")
-        btn_gen_w.clicked.connect(lambda: self.generate_wing_mesh_parametric(
-            self.w_span.value(), self.w_chord_root.value(), self.w_chord_tip.value()))
-        btn_gen_f = QPushButton("Создать фюзеляж")
-        btn_gen_f.clicked.connect(self.generate_fuselage)
-        btn_gen_hs_r = QPushButton("Создать ГО")
-        btn_gen_hs_r.clicked.connect(self.generate_horizontal_stabilizer)
-        btn_gen_vk_r = QPushButton("Создать ВО")
-        btn_gen_vk_r.clicked.connect(self.generate_vertical_stabilizer)
-        btn_auto_w_r = QPushButton("Автоподбор крыла")
-        btn_auto_w_r.clicked.connect(self.auto_suggest_wing_params)
-        for btn in [btn_gen_aircraft, btn_gen_w, btn_gen_f,
-                    btn_gen_hs_r, btn_gen_vk_r, btn_auto_w_r]:
-            geom_rib_lay.addWidget(btn)
-        geom_rib_lay.addStretch()
-        self.ribbon.addTab(tab_geometry_ribbon, "Геометрия (Geometry)")
-
-        # 3. Физика и правила
-        tab_physics_ribbon = QWidget()
-        phys_rib_lay = QHBoxLayout(tab_physics_ribbon)
-        phys_rib_lay.setContentsMargins(5, 5, 5, 5)
-        btn_check_r = QPushButton("Проверить правила")
-        btn_check_r.clicked.connect(self.validate_current_design)
-        btn_check_conflict = QPushButton("Проверить конфликты")
-        btn_check_conflict.clicked.connect(self.check_rules_consistency)
-        phys_rib_lay.addWidget(btn_check_r)
-        phys_rib_lay.addWidget(btn_check_conflict)
-        phys_rib_lay.addStretch()
-        self.ribbon.addTab(tab_physics_ribbon, "Физика и Правила")
-
-        for button in self.ribbon.findChildren(QPushButton):
-            button.setMinimumWidth(button.sizeHint().width()+10)
-        main_layout.addWidget(self.ribbon)
+        workspace.toolbar(self, main_layout)
 
         # ==================== ОСНОВНОЙ СПЛИТТЕР =======================
         self.outer_splitter = QSplitter(Qt.Horizontal)
@@ -779,7 +706,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
         # 1. Дерево Model Builder (слева)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabel("Model Builder")
+        self.tree.setHeaderLabel("Проект")
         self.tree.setMinimumWidth(260)
         self.tree.setMaximumWidth(350)
         self.left_panel_splitter.addWidget(self.tree)
@@ -799,8 +726,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         component = QTreeWidgetItem(root_item, ["Component 1 (comp1)"])
         self.item_component = component
         component.setExpanded(True)
-        geom = QTreeWidgetItem(component, ["Geometry 1"])
-        self.geom_node = geom
+        geom = component
         self.item_components = QTreeWidgetItem(geom, ["Component List (Список деталей)"])
         self.item_fuselage = QTreeWidgetItem(geom, ["Fuselage Generator"])
         self.item_wing = QTreeWidgetItem(geom, ["Wing Generator"])
@@ -844,23 +770,23 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         header_widget.setStyleSheet("background-color: #E9EBEE; border-bottom: 1px solid #C3CBD5;")
         header_layout = QHBoxLayout(header_widget)
         header_layout.setContentsMargins(10, 6, 10, 6)
-        self.lbl_settings_header = QLabel("Settings")
+        self.lbl_settings_header = QLabel("AeroOpt")
         self.lbl_settings_header.setStyleSheet("font-weight: bold; color: #2c4257; font-size: 11px;")
         header_layout.addWidget(self.lbl_settings_header)
         settings_outer_lay.addWidget(header_widget)
-        self.settings_stack = QStackedWidget()
+        self.settings_stack = workspace.Pages()
         # Страницы с длинными подписями кнопок (например «Формат
         # конфигурации») растягивали стек, и вся панель настроек
         # разъезжалась при переключении. Стек больше не влияет на
         # ширину панели, а широкое содержимое уходит в прокрутку.
-        self.settings_stack.setSizePolicy(QSizePolicy.Ignored,
-                                          QSizePolicy.Preferred)
+        self.settings_stack.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._settings_scroll = QScrollArea()
         self._settings_scroll.setWidgetResizable(True)
         self._settings_scroll.setFrameShape(QFrame.NoFrame)
         self._settings_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarAsNeeded)
         self._settings_scroll.setWidget(self.settings_stack)
+        self.settings_stack.currentChanged.connect(self.settings_stack.sync)
         settings_outer_lay.addWidget(self._settings_scroll)
         self.left_panel_splitter.addWidget(self.settings_container)
         self.left_panel_splitter.setSizes([260, 340])
@@ -876,7 +802,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         fc_group = QGroupBox("Полётные условия (Flight Conditions)")
         fc_lay = QFormLayout(fc_group)
 
-        fc_lay.addRow(hint("Здесь задают условия обтекания для SU2. Скорость и высота определяют число Маха и состояние воздуха по ISA. Угол атаки задаёт направление потока. Пресет подставляет пример режима. Проверьте числа и нажмите «Применить условия полёта»."))
+        fc_lay.setVerticalSpacing(12)
+        fc_lay.addRow(hint("Пресет задаёт пример режима SU2. Выберите «Вручную» для своих значений. Скорость и высота определяют число Маха, угол атаки задаёт направление потока."))
         self.combo_flight_preset = QComboBox()
         for name in list_flight_presets():
             self.combo_flight_preset.addItem(name)
@@ -905,7 +832,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "Высота полёта над уровнем моря (м). До 11 000 м используется "
             "стандартная атмосфера ISA; выше — экстраполяция по тропопаузе."
         )
-        fc_lay.addRow("Высота:", self.input_alt)
+        fc_lay.addRow("Высота полёта:", self.input_alt)
 
         self.input_aoa = QDoubleSpinBox()
         self.input_aoa.setRange(-15, 25)
@@ -949,12 +876,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # === Единицы модели: задать или изменить в любой момент =========
         units_group = QGroupBox("Единицы модели")
         units_lay = QVBoxLayout(units_group)
-        units_lay.addWidget(QLabel(
-            "При импорте CAD единицы спрашиваются отдельно. Здесь их можно\n"
-            "задать или исправить потом: выбор означает «модель сейчас задана\n"
-            "в этих единицах», а «Применить» пересчитывает уже загруженную\n"
-            "геометрию в метры. Повторное нажатие с тем же выбором ничего\n"
-            "не меняет. Расчёт всегда идёт в метрах."))
+        units_lay.addWidget(hint("Выберите исходные единицы файла. Применение переводит координаты в метры. Повторный выбор тех же единиц масштаб не меняет."))
         units_row = QVBoxLayout()
         self.combo_model_units = QComboBox()
         for _lbl, _f in _CAD_SCALE_CHOICES:
@@ -970,7 +892,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         units_row.addWidget(self.combo_model_units, 1)
         units_row.addWidget(self.btn_apply_units)
         units_lay.addLayout(units_row)
-        self.lbl_model_units = QLabel("Геометрия не загружена.")
+        self.lbl_model_units = hint("Геометрия не загружена.")
         self.lbl_model_units.setStyleSheet("color: #4A4A4A; font-size: 10px;")
         units_lay.addWidget(self.lbl_model_units)
         rules_lay.addWidget(units_group)
@@ -989,8 +911,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         rule_help = hint("")
         def show_rules(name):
             rules = PRESETS[name]().rules
-            rule_help.setText("«Загрузить» заменит текущие ограничения. В набор входят " +
-                              ", ".join(r.name for r in rules) + ".")
+            rule_help.setText(tr("«Загрузить» заменит текущие ограничения. В набор входят") + " " +
+                              ", ".join(tr(r.name) for r in rules) + ".")
+        self.refresh_rules_hint = show_rules
         if self.combo_preset.count():
             self.combo_preset.currentTextChanged.connect(show_rules)
             show_rules(self.combo_preset.currentText())
@@ -1041,7 +964,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         wizard_group = QGroupBox("Помощник импорта (Import Wizard)")
         wiz_lay = QVBoxLayout(wizard_group)
         # Сокращённый текст + кнопка «? Помощь» с подробной подсказкой
-        wiz_short = hint("Перетащите STL или CAD в окно, задайте роль компонента и откройте Mesh 1.")
+        wiz_short = hint("Загрузите геометрию, задайте роль компонента и откройте «Сетка». STL или CAD можно перетащить в окно.")
         wiz_short.setStyleSheet("font-size: 10px; color: #2c4257;")
         wiz_lay.addWidget(wiz_short)
         btn_wiz_help = QPushButton("Помощь")
@@ -1052,7 +975,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "gmsh автоматически.\n"
             "Шаг 2: В таблице ниже выберите роль детали из выпадающего списка "
             "(для полной модели используйте «Произвольный самолет»/«Другое»).\n"
-            "Шаг 3: Выберите в дереве слева узел «Mesh 1» и нажмите "
+            "Шаг 3: Выберите в дереве слева узел «Сетка» и нажмите "
             "«Построить расчётную сетку»."
         )
         btn_wiz_help.clicked.connect(
@@ -1198,6 +1121,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # Page 5: Wing
         scroll_wing_inner = QWidget()
         lay5 = QFormLayout(scroll_wing_inner)
+        lay5.setRowWrapPolicy(QFormLayout.WrapLongRows)
         lay5.setContentsMargins(10, 10, 10, 10)
         self.w_span = QDoubleSpinBox(); self.w_span.setRange(0.5, 50); self.w_span.setValue(10)
         self.w_span.setToolTip("Полный размах крыла от законцовки до законцовки (м).")
@@ -1268,6 +1192,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.btn_gen_wing.clicked.connect(lambda: self.generate_wing_mesh_parametric(
             self.w_span.value(), self.w_chord_root.value(), self.w_chord_tip.value()))
         self.btn_auto_wing = QPushButton("Автоподбор крыла по фюзеляжу")
+        self.btn_auto_wing.setToolTip("Сначала создайте фюзеляж или назначьте эту роль импортированной детали.")
         self.btn_auto_wing.clicked.connect(self.auto_suggest_wing_params)
         self.btn_export_wing = QPushButton("Экспорт крыла")
         self.btn_export_wing.clicked.connect(self.export_wing)
@@ -1275,12 +1200,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_full_aircraft.clicked.connect(self.generate_full_aircraft)
         lay5.addRow(self.btn_gen_wing)
         lay5.addRow(self.btn_auto_wing)
+        self.wing_feedback = hint("")
+        lay5.addRow(self.wing_feedback)
         lay5.addRow(self.btn_export_wing)
         lay5.addRow(btn_full_aircraft)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(scroll_wing_inner)
-        self.page_wing = scroll
+        self.page_wing = scroll_wing_inner
         self.settings_stack.addWidget(self.page_wing)
 
         # Page 6: Flaps & Slats
@@ -1413,12 +1337,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # === T1-визуал: Плоскости симметрии (XY/XZ/YZ) ================
         sym_group = QGroupBox("Плоскости симметрии")
         sym_lay = QVBoxLayout(sym_group)
-        sym_info = QLabel(
-            "Плоскости рисуются в 3D-окне. Добавленная плоскость — это и\n"
-            "есть включённая симметрия: сетка обрежется по ней, и SU2\n"
-            "посчитает только половину модели. Плоскость нужно добавить\n"
-            "ДО построения сетки, иначе резка не выполнится."
-        )
+        sym_info = hint("Добавьте плоскость ДО построения сетки. Она отсекает половину области. Проверьте симметрию модели и потока.")
         sym_info.setStyleSheet("color: #4A4A4A; font-size: 10px;")
         sym_lay.addWidget(sym_info)
 
@@ -1506,7 +1425,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         )
         self.parallel.currentIndexChanged.connect(self._set_parallel)
         su2_lay.addWidget(self.parallel)
-        su2_btn_lay = QHBoxLayout()
+        su2_btn_lay = QGridLayout()
         btn_browse_su2 = QPushButton("Обзор...")
         btn_browse_su2.clicked.connect(self.browse_su2_exe)
         btn_check_su2 = QPushButton("Проверить связь")
@@ -1516,12 +1435,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_install_su2 = QPushButton("Авто-установка SU2")
         btn_install_su2.setStyleSheet("background-color: #2E5A78; color: #FBFBFC; font-weight: bold;")
         btn_install_su2.clicked.connect(self.install_su2_automatically)
-        su2_btn_lay.addWidget(btn_browse_su2)
-        su2_btn_lay.addWidget(btn_check_su2)
-        su2_btn_lay.addWidget(btn_save_su2)
-        su2_btn_lay.addWidget(btn_install_su2)
+        su2_btn_lay.addWidget(btn_browse_su2,0,0)
+        su2_btn_lay.addWidget(btn_check_su2,0,1)
+        su2_btn_lay.addWidget(btn_save_su2,1,0)
+        su2_btn_lay.addWidget(btn_install_su2,1,1)
         su2_lay.addLayout(su2_btn_lay)
-        self.lbl_su2_status = QLabel("Статус: не проверено")
+        self.lbl_su2_status = hint("Статус: не проверено")
         self.lbl_su2_status.setStyleSheet("color: #6B7280; font-style: italic;")
         su2_lay.addWidget(self.lbl_su2_status)
         lay9.addWidget(su2_group)
@@ -1583,9 +1502,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         cpu_load_lay = QHBoxLayout()
         cpu_load_lay.addWidget(self.slider_cpu_load, 1)
         cpu_load_lay.addWidget(self.lbl_cpu_load_value)
-        cpu_load_lay.addWidget(QLabel("  вручную:"))
-        cpu_load_lay.addWidget(self.spin_cpu_cores)
         perf_lay.addRow("Нагрузка CPU:", cpu_load_lay)
+        perf_lay.addRow("Ядер вручную:", self.spin_cpu_cores)
 
         # === Вычислитель и нагрузка GPU из интерфейса убраны ============
         #
@@ -1613,7 +1531,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # Галочки «Плоскость симметрии» больше нет: она дублировала список
         # плоскостей на странице Mesh 1. Симметрия включена тогда и только
         # тогда, когда добавлена хотя бы одна плоскость.
-        opts_lay = QHBoxLayout()
+        opts_lay = QVBoxLayout()
         self.chk_use_ramp_aoa = QCheckBox("RAMP-разгон AoA")
         self.chk_use_ramp_aoa.setChecked(False)
         self.chk_use_ramp_aoa.setToolTip(
@@ -1999,6 +1917,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._plot_interactor = getattr(self.plotter, "interactor", None) \
             or self.plotter
         self._plot_interactor.setAcceptDrops(False)
+        self.orientation = QLabel()
+        self.orientation.setAlignment(Qt.AlignCenter)
+        self.orientation.setStyleSheet("color:#23586b;background:#e8f2f4;padding:4px")
+        plotter_layout.addWidget(self.orientation)
         self._plot_interactor.installEventFilter(self)
         plotter_layout.addWidget(self._plot_interactor)
         self.right_splitter.addWidget(self.plotter_widget)
@@ -2012,20 +1934,23 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         log_lay_in.setContentsMargins(3, 3, 3, 3)
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
+        log_buttons = QHBoxLayout()
         log_lay_in.addWidget(self.log_text)
         import app_logging
         open_logs = QPushButton("Открыть папку журналов")
         open_logs.clicked.connect(lambda: app_logging.open_log_folder())
-        log_lay_in.addWidget(open_logs)
+        log_buttons.addWidget(open_logs)
         self.btn_clear_log = QPushButton("Очистить лог")
         self.btn_clear_log.setToolTip("Удаляет все сообщения из окна лога")
         self.btn_clear_log.clicked.connect(self.clear_log)
-        log_lay_in.addWidget(self.btn_clear_log)
+        log_buttons.addWidget(self.btn_clear_log)
+        log_lay_in.addLayout(log_buttons)
         self.bottom_tabs.addTab(tab_log_inner, "Сообщения / Лог (Messages)")
         tab_results_inner = QWidget()
         res_lay_in = QVBoxLayout(tab_results_inner)
         res_lay_in.setContentsMargins(3, 3, 3, 3)
         self.table = QTableWidget(0, 6)
+        self.table.verticalHeader().setVisible(False)
         self.table.setHorizontalHeaderLabels(["AoA", "Cl", "Cd", "Cm", "K", "Статус"])
         from PyQt5.QtWidgets import QUndoStack
         self.result_edits = QUndoStack(self)
@@ -2037,7 +1962,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.table.addAction(action)
         res_lay_in.addWidget(self.table)
         _res_btns = QHBoxLayout()
-        self.btn_copy_csv = QPushButton("Скопировать CSV")
+        self.btn_copy_csv = QPushButton("Копировать")
         self.btn_copy_csv.setToolTip(
             "Копирует результаты в буфер обмена в формате CSV:\n"
             "AoA,Cl,Cd,Cm,L/D\n"
@@ -2046,7 +1971,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.btn_copy_csv.clicked.connect(self.copy_polar_csv)
         self.btn_copy_csv.setEnabled(False)
         _res_btns.addWidget(self.btn_copy_csv)
-        self.btn_save_csv = QPushButton("Экспорт поляры CSV")
+        self.btn_save_csv = QPushButton("CSV…")
         self.btn_save_csv.clicked.connect(self.save_polar_csv)
         self.btn_save_csv.setEnabled(False)
         _res_btns.addWidget(self.btn_save_csv)
@@ -2054,6 +1979,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._mode_keys = set()
         self.mode_box.setToolTip("Выбор режима для поляры, анализа и отчёта")
         self.mode_box.currentIndexChanged.connect(self._change_mode)
+        self.mode_box.setMinimumWidth(75)
+        self.mode_box.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         _res_btns.addWidget(self.mode_box, 1)
         for title, action in (("Анализ…", self._engineering), ("Вариант…", self._snapshot)):
             button = QPushButton(title)
@@ -2117,14 +2044,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._system_monitor = None
         QTimer.singleShot(400, self.update_system_status)
         # По умолчанию открываем Global Definitions (там теперь и условия, и правила)
-        self.tree.setCurrentItem(self.item_global_defs)
+        self.tree.setCurrentItem(self.item_rules)
         self.update_isa()
         self.update_mode_ui()
-        self.log_text.append("Готово: AeroOpt v4.0 запущен.")
+        self.log_text.append(tr("AeroOpt запущен."))
         if hasattr(self, 'points_table'):
             self.load_opt_points_preset("cruise")
         self.set_calculation_buttons_enabled(run=False, pause=False,
                                              resume=False, cancel=False)
+        workspace.install(self)
         self._check_pending_session()
         QTimer.singleShot(300, self._check_first_launch)
         if self._license:
@@ -2252,6 +2180,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         """Синхронизация визуального состояния кнопок расчёта (ТЗ 2.3 / п.2)."""
         self.btn_run.setEnabled(run)
         self.ribbon_btn_run.setEnabled(run)
+        self.ribbon_btn_run.setToolTip("" if run or pause or cancel else tr("Для запуска сначала постройте и проверьте сетку."))
         self.btn_pause.setEnabled(pause)
         self.ribbon_btn_pause.setEnabled(pause)
         self.btn_resume.setEnabled(resume)
@@ -2260,13 +2189,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.ribbon_btn_cancel.setEnabled(cancel)
         busy = pause or cancel
         self.btn_make_mesh.setEnabled(not busy and not self._meshing)
-        self.ribbon_btn_mesh.setEnabled(not busy and not self._meshing)
+        self.build_now.setEnabled(not busy and not self._meshing)
 
     # =============================================================
     # ПОЛЁТНЫЕ УСЛОВИЯ (новое)
     # =============================================================
     def on_flight_preset_changed(self, preset_name: str):
         if not preset_name or preset_name not in FLIGHT_PRESETS:
+            return
+        if preset_name == self.combo_flight_preset.itemText(self.combo_flight_preset.count()-1):
+            self.update_isa()
             return
         fc = FLIGHT_PRESETS[preset_name]
         # Подставляем значения в поля (без рекурсивного срабатывания)
@@ -2310,6 +2242,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         else:
             self.flight.name = "Ручной режим"
             self.flight.preset_name = ""
+        self.update_isa()
+        self.update_flow_arrow()
+        self.statusBar().showMessage(tr("Условия полёта применены"),3500)
         self.log_text.append(
             f"Готово: Применены условия полёта: V={self.flight.speed_m_s:.1f} м/с, "
             f"H={self.flight.altitude_m:.0f} м, AoA={self.flight.aoa_deg:.2f}° "
@@ -3173,7 +3108,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         for node, page, title in mapping:
             if item == node:
                 self.settings_stack.setCurrentWidget(page)
-                self.lbl_settings_header.setText(title)
+                self.lbl_settings_header.setText(item.text(0))
                 return
 
     # =============================================================
@@ -3255,9 +3190,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     pass
         data = {
             "domain": self.domain_options(),
+            "fuselage_signature":self.fuselage_signature,
             "steps": [self.move_step.value(),self.angle_step.value()],
             "bodies": [
-                {"pose":b.get("pose"), "name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
+                {"generated_fuselage":b.get("generated_fuselage",False), "pose":b.get("pose"), "name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
                  "role": b["role"],
                  "visible": b.get("visible", True)}
                 for b in self.bodies
@@ -3410,6 +3346,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.plotter.add_axes()
         self.bodies.clear()
         self.next_body_id = 0
+        self.fuselage_signature=tuple(data.get("fuselage_signature") or ())
         domain = data.get("domain", {})
         self.domain_shape.setCurrentIndex(max(0,self.domain_shape.findData(domain.get("shape","auto"))))
         self.domain_radius.setValue(domain.get("radius",0))
@@ -3431,6 +3368,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                                   show_edges=True)
                     self.bodies.append({
                         "id": self.next_body_id, "name": item["name"],
+                        "generated_fuselage":item.get("generated_fuselage",False),
                         "path": item["path"], "role": role, "pose":item.get("pose") or np.eye(4).tolist(),
                         "visible": item.get("visible", True), "color": color,
                         "mesh": mesh, "actor": actor,
@@ -3753,7 +3691,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.select_and_highlight_body(row)
 
     def _get_fuselage_body(self):
-        return next((b for b in self.bodies if b["role"] == "fuselage"), None)
+        return next((b for b in self.bodies if b["role"] == "fuselage" and b.get("generated_fuselage")),
+                    next((b for b in self.bodies if b["role"] == "fuselage"), None))
 
     # =============================================================
     # WING-BOX
@@ -3841,8 +3780,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.lbl_model_units.setText("Геометрия не загружена.")
             return
         self.lbl_model_units.setText(
-            f"Выбрано: {self.combo_model_units.currentText()}\n"
-            f"Габарит модели сейчас: {bb} м")
+            f"{tr('Габарит модели')}: {bb} {tr('м')}")
 
     def apply_model_units(self):
         """Пересчитывает загруженную геометрию под выбранные единицы.
@@ -4309,6 +4247,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # =============================================================
     def update_bodies_table(self):
         self.hide_gizmo()
+        workspace.sync_fuselage(self)
+        self._refresh_model_units_label()
         self.bodies_table.setRowCount(0)
         for body in self.bodies:
             row = self.bodies_table.rowCount()
@@ -4333,6 +4273,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         for b in self.bodies:
             if b["id"] == body_id:
                 b["role"] = new_role
+                workspace.sync_fuselage(self)
                 b["color"] = ROLE_COLORS.get(new_role, ROLE_COLORS["other"])
                 if b["actor"]:
                     try:
@@ -4655,27 +4596,31 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             fuselage_mesh = pv.PolyData(np.array(points),
                                         np.array(flat_faces)).triangulate().clean(tolerance=1e-6)
             fuselage_mesh.compute_normals(auto_orient_normals=True, inplace=True)
-            for b in self.bodies:
-                if b["role"] == "import" and b.get("actor"):
-                    self.plotter.remove_actor(b["actor"])
-            self.bodies = [b for b in self.bodies if b["role"] != "import"]
             os.makedirs(WORK_DIR_BASE, exist_ok=True)
             path = os.path.join(WORK_DIR_BASE, "generated_fuselage.stl")
             fuselage_mesh.save(path)
-            color = ROLE_COLORS.get("import", ROLE_COLORS["other"])
+            self.hide_gizmo()
+            for b in self.bodies:
+                if b.get("generated_fuselage") and b.get("actor"):
+                    self.plotter.remove_actor(b["actor"])
+            self.bodies = [b for b in self.bodies if not b.get("generated_fuselage")]
+            self.fuselage_signature = tuple(f.value() for f in self.fuselage_fields)
+            color = ROLE_COLORS["fuselage"]
             actor = self.plotter.add_mesh(fuselage_mesh, color=color, opacity=0.8,
                                           show_edges=True)
             self.bodies.append({
                 "id": self.next_body_id, "name": "generated_fuselage.stl",
-                "path": path, "role": "fuselage", "visible": True,
+                "path": path, "role": "fuselage", "visible": True, "generated_fuselage": True,
                 "color": color, "mesh": fuselage_mesh, "actor": actor,
             })
             self.next_body_id += 1
             self.update_bodies_table()
-            # КАМЕРУ НЕ СБРАСЫВАЕМ
             self.plotter.render()
             self.log_text.append(f"Готово: Фюзеляж: L={L:.2f} м, D={D:.2f} м")
             self.invalidate_mesh("сгенерирован новый фюзеляж")
+            self.update_flow_arrow()
+            workspace.fit_model(self)
+            self.statusBar().showMessage(tr("Фюзеляж готов. Откройте крыло для автоподбора."),6000)
         except Exception as e:
             self.log_text.append(f"Ошибка генерации фюзеляжа: {e}")
         QApplication.restoreOverrideCursor()
@@ -4954,14 +4899,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append(f"Экспортировано: {path}")
 
     def export_fuselage(self):
-        import_body = next((b for b in self.bodies if b["role"] == "import"), None)
-        if not import_body:
-            QMessageBox.warning(self, "Ошибка", "Импортированное тело не найдено.")
+        fuselage = self._get_fuselage_body()
+        if not fuselage:
+            QMessageBox.warning(self, "Ошибка", "Фюзеляж не найден.")
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Экспорт импортированного тела",
-                                              "import.stl", "STL (*.stl)")
+        path, _ = QFileDialog.getSaveFileName(self, "Экспорт фюзеляжа",
+                                              "fuselage.stl", "STL (*.stl)")
         if path:
-            import_body["mesh"].save(path)
+            fuselage["mesh"].save(path)
             self.log_text.append(f"Фюзеляж экспортирован: {path}")
 
     def export_wing(self):
@@ -4998,7 +4943,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             if not _hs_was_auto:
                 self.hs_auto.setChecked(False)
             self.generate_vertical_stabilizer()
-            # КАМЕРУ НЕ СБРАСЫВАЕМ
+            workspace.fit_model(self)
             self.log_text.append("Готово: Полный самолёт сгенерирован!")
         except Exception as e:
             self.log_text.append(f"Ошибка генерации самолёта: {e}")
@@ -5026,7 +4971,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                              f"корень {chord_root:.2f} м")
         try:
             self.generate_wing_mesh_parametric(span, chord_root, chord_tip)
+            wing = next((b for b in self.bodies if b["role"]=="wing"),None)
+            if wing:
+                width = wing["mesh"].bounds[3]-wing["mesh"].bounds[2]
+                self.wing_feedback.setText(tr("Крыло создано. Размах") + f" {width:.2f} {tr('м')}")
+                workspace.fit_model(self)
+            else:
+                self.wing_feedback.setText(tr("Крыло не создано. Проверьте журнал."))
         except Exception as e:
+            self.wing_feedback.setText(tr("Крыло не создано. Проверьте журнал."))
             self.log_text.append(f"  Внимание: Ошибка генерации: {e}")
 
     def heal_selected_stl(self):
@@ -5162,20 +5115,20 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return
         self.hide_gizmo()
         self.btn_make_mesh.setEnabled(False)
-        self.ribbon_btn_mesh.setEnabled(False)
+        self.build_now.setEnabled(False)
         self.btn_run.setEnabled(False)
         self.ribbon_btn_run.setEnabled(False)
         if not self.bodies:
             QMessageBox.warning(self, "Ошибка", "Нет компонентов для построения сетки.")
             self.btn_make_mesh.setEnabled(True)
-            self.ribbon_btn_mesh.setEnabled(True)
+            self.build_now.setEnabled(True)
             return
         os.makedirs(WORK_DIR_BASE, exist_ok=True)
         visible = [b for b in self.bodies if b.get("visible", True)]
         if not visible:
             QMessageBox.warning(self, "Ошибка", "Нет видимых компонентов.")
             self.btn_make_mesh.setEnabled(True)
-            self.ribbon_btn_mesh.setEnabled(True)
+            self.build_now.setEnabled(True)
             return
         stl_paths = []
         t_save_start = time.time()
@@ -5198,7 +5151,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if len(stl_paths) != len(visible):
             QMessageBox.critical(self, "Ошибка", "Не удалось сохранить все компоненты.")
             self.btn_make_mesh.setEnabled(True)
-            self.ribbon_btn_mesh.setEnabled(True)
+            self.build_now.setEnabled(True)
             return
         self.log_text.append(
             f"  Сохранение STL заняло {time.time() - t_save_start:.1f}с"
@@ -5297,7 +5250,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.mesh_ready = False
                 QMessageBox.critical(self, "Сетка создана, но некорректна", valid_msg)
                 self.btn_make_mesh.setEnabled(True)
-                self.ribbon_btn_mesh.setEnabled(True)
+                self.build_now.setEnabled(True)
                 return
             self.mesh_ready = True
             self.log_text.append(f"Готово: {valid_msg}")
@@ -5337,6 +5290,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.log_text.append(f"Внимание: Ошибка визуализации: {e}")
             self.btn_run.setEnabled(True)
             self.ribbon_btn_run.setEnabled(True)
+            self.ribbon_btn_run.setToolTip("")
             self.btn_show_flow.setEnabled(False)
             self.lbl_su2_status.setText("Готово: Сетка успешно построена")
             self.lbl_su2_status.setStyleSheet("color: #2E6B45; font-weight: bold;")
@@ -5347,9 +5301,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.lbl_su2_status.setText("Ошибка построения сетки!")
             self.lbl_su2_status.setStyleSheet("color: #9B2C2C; font-weight: bold;")
             if msg != "Построение отменено.":
-                QMessageBox.critical(self, "Ошибка генерации сетки", msg)
+                workspace.report_error(self, "Ошибка генерации сетки", msg)
         self.btn_make_mesh.setEnabled(True)
-        self.ribbon_btn_mesh.setEnabled(True)
+        self.build_now.setEnabled(True)
 
     # =============================================================
     # АДАПТИВНАЯ СЕТКА (SU2_ADAPT по решению)
@@ -6031,13 +5985,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append(f"Ошибка точки {res['aoa']}°: {status_text}")
             return
         if is_err:
-            msg = (f"Ошибка при расчете точки AoA = {res.get('aoa', 0)}°.\n\n"
-                   f"Причина: {status_text}\n\n"
-                   "Рекомендации:\n"
-                   "1. Проверьте путь к SU2_CFD.exe в Solver Settings.\n"
-                   "2. Убедитесь, что сетка корректна и не содержит вырожденных элементов.\n"
-                   "3. Проверьте лог файлы в папке расчёта (su2_stdout.log).")
-            QMessageBox.warning(self, "Ошибка расчета CFD", msg)
+            msg = workspace.cfd_error(res.get('aoa',0),status_text)
+            workspace.report_error(self, "Ошибка расчета CFD", msg)
 
     # =============================================================
     # ОПТИМИЗАЦИЯ
@@ -6614,8 +6563,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def polar_csv_text(self, lineterminator="\r\n"):
         """Поляра как текст CSV с заголовком AoA,Cl,Cd,Cm,L/D.
 
-        Один и тот же текст уходит и в файл («Экспорт поляры CSV»), и в
-        буфер обмена («Скопировать CSV»), поэтому содержимое файла и
+        Один и тот же текст уходит и в файл («CSV…»), и в
+        буфер обмена («Копировать»), поэтому содержимое файла и
         вставки всегда совпадает. Точки с ошибкой пропускаются: у них
         нет достоверных Cl/Cd/Cm.
         """
@@ -7012,9 +6961,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         aoa_rad = math.radians(self.input_aoa.value())
         dir_vec = [math.cos(aoa_rad), 0.0, math.sin(aoa_rad)]
         arrow = pv.Arrow(
-            start=[cx - dir_vec[0] * size * 2.5, cy, cz - dir_vec[2] * size * 2.5],
-            direction=dir_vec, scale=size * 1.5)
-        self.flow_arrow_actor = self.plotter.add_mesh(arrow, color="red")
+            start=[cx - dir_vec[0] * size * .85, cy, cz - dir_vec[2] * size * .85],
+            direction=dir_vec, scale=size * .28)
+        self.flow_arrow_actor = self.plotter.add_mesh(arrow, color="#16807a",pickable=False)
         self.plotter.render()
 
     # =============================================================
@@ -7023,8 +6972,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def update_isa(self):
         T, P, rho, a = isa_atmosphere(self.input_alt.value())
         self.lbl_isa.setText(
-            f"T={T:.1f}K, P={P:.0f}Pa, ρ={rho:.3f}кг/м³, "
-            f"M={self.input_speed.value() / a:.3f}")
+            f"{T:.1f} K  ·  {P/1000:.2f} {tr('кПа')}  ·  {rho:.3f} {tr('кг/м³')}  ·  M {self.input_speed.value()/a:.3f}")
+        dirty = (self.input_speed.value(),self.input_alt.value(),self.input_aoa.value()) != (
+            self.flight.speed_m_s,self.flight.altitude_m,self.flight.aoa_deg)
+        self.btn_apply_flight.setEnabled(dirty)
+        self.btn_apply_flight.setText(tr('Применить условия полёта' if dirty else 'Условия применены'))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if getattr(self,"tour",None):
+            self.tour.setGeometry(self.rect())
+            self.tour.position()
 
     def get_physics(self):
         # Источник истины — self.flight; синхронизируем с полями UI,
@@ -7033,6 +6991,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.flight.speed_m_s = float(self.input_speed.value())
         self.flight.altitude_m = float(self.input_alt.value())
         self.flight.aoa_deg = float(self.input_aoa.value())
+        self.update_isa()
         return self.flight.to_physics_dict()
 
     def get_solver(self) -> str:
@@ -7555,7 +7514,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.load_opt_points_preset("cruise")
 
         # Дерево → Global Definitions
-        self.tree.setCurrentItem(self.item_global_defs)
+        self.tree.setCurrentItem(self.item_rules)
 
         self.log_text.append("Интерфейс сброшен к начальным значениям.")
         self.project_saved = False
@@ -8446,6 +8405,8 @@ def main():
             get_logger().warning("Меню «Справка» не подключено: %s", e)
         except Exception:
             pass
+    from ui.i18n import translate_window
+    translate_window(window)
     return app.exec_()
 
 

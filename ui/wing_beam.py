@@ -2,8 +2,9 @@
 import csv
 import numpy as np
 from PyQt5.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QFormLayout, QLabel,
-                             QPushButton, QComboBox, QDoubleSpinBox, QFileDialog,
+                             QPushButton, QDoubleSpinBox, QFileDialog,
                              QTextEdit, QCheckBox, QMessageBox, QTabWidget)
+from ui.i18n import Combo as QComboBox
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from physics.wing_beam import MATERIALS, solve

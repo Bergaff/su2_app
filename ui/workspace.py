@@ -1,0 +1,394 @@
+"""Small-screen workspace, touchpad navigation and guided first run."""
+import math
+from PyQt5.QtCore import Qt, QEvent, QObject, QTimer, QRect, QPoint, QSettings
+from PyQt5.QtGui import QPainter, QColor, QRegion, QKeySequence
+from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout,
+    QPushButton, QToolButton, QMenu, QStyle, QShortcut, QAbstractSpinBox, QComboBox,
+    QSlider, QDialog, QFileDialog, QScrollArea, QPlainTextEdit, QMessageBox,
+    QDialogButtonBox, QSizePolicy, QHeaderView, QFrame, QAbstractScrollArea)
+from ui.i18n import tr, english, set_language, translate_window
+
+
+def fit_dialog(dialog):
+    if isinstance(dialog, (QFileDialog,QMessageBox)) or not dialog.isVisible():
+        return
+    screen = dialog.screen().availableGeometry().adjusted(12,34,-12,-12)
+    if not getattr(dialog,'_bounded',False):
+        dialog._bounded = True
+        layout = dialog.layout()
+        if layout and (dialog.minimumSizeHint().height()>screen.height() or
+                       dialog.minimumSizeHint().width()>screen.width()):
+            content = QWidget()
+            content.setLayout(layout)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(content)
+            scroll.setFrameShape(QFrame.NoFrame)
+            dialog.setMinimumSize(0,0)
+            QVBoxLayout(dialog).addWidget(scroll)
+    dialog.resize(dialog.size().boundedTo(screen.size()))
+    pos = dialog.pos()
+    dialog.move(max(screen.x(),min(pos.x(),screen.right()-dialog.width())),
+                max(screen.y(),min(pos.y(),screen.bottom()-dialog.height())))
+
+
+def cfd_error(aoa,reason):
+    raw=str(reason)
+    msg=raw.lower()
+    if any(key in msg for key in ('token','лиценз','license')):
+        tip=('Проверьте статус лицензии и соединение с сервером перед повторным запуском.',
+             'Check license status and connectivity to the license server before retrying.')
+    elif any(key in msg for key in ('nan','diverg','расход','расходим','floating point')):
+        tip=('Проверьте качество ячеек и единицы модели. Повторите точку с меньшим CFL.',
+             'Check cell quality and model units. Retry this point with a lower CFL.')
+    elif any(key in msg for key in ('marker','маркер','mesh','сетк')):
+        tip=('Проверьте сетку и совпадение имён границ с config.cfg.',
+             'Check the mesh and compare boundary names with config.cfg.')
+    else:
+        tip=('Проверьте путь к SU2_CFD и последние строки su2_stdout.log в папке расчёта.',
+             'Check the SU2_CFD path and the last lines of su2_stdout.log in the case folder.')
+    return f"AoA = {aoa}°\n{tip[int(english())]}\n\n{raw}"
+
+
+def report_error(owner,title,details):
+    box = QDialog(owner)
+    box.setWindowTitle(tr(title))
+    layout = QVBoxLayout(box)
+    heading = QLabel(tr(title))
+    heading.setStyleSheet('font-size:15px; font-weight:bold; color:#983e2c')
+    layout.addWidget(heading)
+    text = QPlainTextEdit()
+    text.setReadOnly(True)
+    text.setPlainText(str(details))
+    layout.addWidget(text)
+    row = QDialogButtonBox(QDialogButtonBox.Close)
+    row.rejected.connect(box.reject)
+    row.addButton(tr('Копировать'), QDialogButtonBox.ActionRole).clicked.connect(
+        lambda: QApplication.clipboard().setText(text.toPlainText()))
+    import app_logging
+    row.addButton(tr('Журналы'),QDialogButtonBox.ActionRole).clicked.connect(
+        lambda: app_logging.open_log_folder())
+    layout.addWidget(row)
+    box.resize(680,420)
+    box.exec_()
+
+
+def touch_scroll(event):
+    return (not event.pixelDelta().isNull() or event.phase()!=Qt.NoScrollPhase or
+            event.source()!=Qt.MouseEventNotSynthesized or bool(event.angleDelta().y()%120))
+
+
+class Navigation(QObject):
+    def __init__(self,w):
+        super().__init__(w)
+        self.w = w
+        self.settings = QSettings('AeroOpt','Interface')
+        self.protect = self.settings.value('protectWheel', True, type=bool)
+
+    def eventFilter(self,obj,e):
+        kind = e.type()
+        if kind == QEvent.Wheel and isinstance(obj,(QAbstractSpinBox,QComboBox,QSlider)):
+            if isinstance(obj,QComboBox) and obj.view().isVisible():
+                return False
+            if self.protect or touch_scroll(e):
+                parent=obj.parentWidget()
+                while parent and not isinstance(parent,QAbstractScrollArea):
+                    parent=parent.parentWidget()
+                if parent:
+                    QApplication.sendEvent(parent.viewport(),e)
+                    if e.isAccepted():
+                        return True
+                e.ignore()
+                return True
+        if obj is self.w._plot_interactor:
+            if kind==QEvent.NativeGesture:
+                if e.gestureType()==Qt.ZoomNativeGesture:
+                    self.camera(1+e.value(),0)
+                    return True
+                if e.gestureType()==Qt.RotateNativeGesture:
+                    self.camera(1,-e.value())
+                    return True
+            if kind==QEvent.Gesture:
+                pinch=e.gesture(Qt.PinchGesture)
+                if pinch:
+                    self.camera(pinch.scaleFactor(),pinch.lastRotationAngle()-pinch.rotationAngle())
+                    e.accept(pinch)
+                    return True
+            if kind==QEvent.Wheel and (touch_scroll(e) or e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)):
+                delta=e.pixelDelta() if not e.pixelDelta().isNull() else e.angleDelta()
+                if e.modifiers() & Qt.ShiftModifier:
+                    self.camera(1,delta.y()*.1)
+                else:
+                    self.camera(math.exp(max(-.5,min(.5,delta.y()*.002))),delta.x()*.08)
+                return True
+        if kind==QEvent.Show and isinstance(obj,QDialog):
+            QTimer.singleShot(0,lambda: self.safe_fit(obj))
+        return False
+
+    def safe_fit(self,obj):
+        from PyQt5 import sip
+        if not sip.isdeleted(obj):
+            fit_dialog(obj)
+
+    def camera(self,zoom,roll):
+        camera = self.w.plotter.camera
+        camera.Zoom(max(.5,min(2,zoom)))
+        camera.Roll(roll)
+        self.w.plotter.reset_camera_clipping_range()
+        self.w.plotter.render()
+
+
+class Tour(QWidget):
+    def __init__(self,w):
+        super().__init__(w)
+        self.w = w
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.steps = [
+            (w.item_components,w.model_button,'Перетащите STL или CAD на окно. Здесь же можно создать самолёт из параметров.'),
+            (w.item_rules,w.combo_flight_preset,'Задайте скорость, высоту и угол атаки. Пресеты заполняют поля примерами. После изменения нажмите «Применить».'),
+            (w.item_mesh,w.ribbon_btn_mesh,'Выберите форму области и качество. Постройте сетку и дождитесь проверки её границ.'),
+            (w.item_solver,w.ribbon_btn_run,'Укажите SU2_CFD, проверьте лицензию и запустите расчёт. Рядом находятся пауза и остановка.'),
+            (w.item_results,w.bottom_tabs,'Смотрите прогресс и результаты на вкладках. Чтобы снова увидеть всю модель, нажмите F.')]
+        self.start_item = w.tree.currentItem()
+        self.start_scroll = w._settings_scroll.verticalScrollBar().value()
+        self.card = QFrame(self)
+        self.card.setObjectName('tour')
+        self.card.setStyleSheet('#tour {background:white;border:1px solid #477995;border-radius:9px;}')
+        layout=QVBoxLayout(self.card)
+        self.title=QLabel()
+        self.title.setStyleSheet('font-weight:bold;font-size:14px;color:#0f5269')
+        self.info=QLabel()
+        self.info.setWordWrap(True)
+        layout.addWidget(self.title)
+        layout.addWidget(self.info)
+        row=QHBoxLayout()
+        self.back=QPushButton(tr('Назад'))
+        self.back.clicked.connect(lambda: self.step(self.index-1))
+        self.next=QPushButton()
+        self.next.clicked.connect(lambda: self.step(self.index+1))
+        quit_button=QPushButton(tr('Закрыть'))
+        quit_button.clicked.connect(self.close)
+        for btn in (quit_button,self.back,self.next):
+            row.addWidget(btn)
+        layout.addLayout(row)
+        self.setGeometry(w.rect())
+        self.step(0)
+        self.show()
+        self.raise_()
+        self.setFocus()
+
+    def step(self,i):
+        if i>=len(self.steps):
+            self.close()
+            return
+        self.index=i
+        node,target,description=self.steps[i]
+        navigate(self.w,node)
+        self.target=target
+        self.title.setText(f'{i+1} / {len(self.steps)}   {node.text(0)}')
+        self.info.setText(tr(description))
+        self.back.setEnabled(i>0)
+        self.next.setText(tr('Далее' if i<len(self.steps)-1 else 'Готово'))
+        self.position()
+        QTimer.singleShot(0,self.position)
+
+    def position(self):
+        self.focus_rect=QRect(self.target.mapTo(self.w,QPoint()),self.target.size()).adjusted(-4,-4,4,4)
+        self.card.setFixedWidth(min(self.width()-24,355))
+        self.card.adjustSize()
+        y=self.focus_rect.bottom()+14
+        if y+self.card.height()>self.height():
+            y=self.focus_rect.top()-self.card.height()-14
+        self.card.move(max(10,min(self.focus_rect.left(),self.width()-self.card.width()-10)),max(10,y))
+        self.update()
+
+    def paintEvent(self,e):
+        p=QPainter(self)
+        p.setClipRegion(QRegion(self.rect()).subtracted(QRegion(self.focus_rect)))
+        p.fillRect(self.rect(),QColor(12,31,45,158))
+        p.end()
+
+    def keyPressEvent(self,e):
+        if e.key()==Qt.Key_Escape:
+            self.close()
+        elif e.key() in (Qt.Key_Right,Qt.Key_Return):
+            self.step(self.index+1)
+        elif e.key()==Qt.Key_Left and self.index:
+            self.step(self.index-1)
+
+    def closeEvent(self,e):
+        self.w.tree.setCurrentItem(self.start_item)
+        self.w._settings_scroll.verticalScrollBar().setValue(self.start_scroll)
+        self.w.tour=None
+        super().closeEvent(e)
+
+
+def fit_model(w):
+    meshes=[b['mesh'].bounds for b in w.bodies if b.get('visible',True)]
+    if not meshes:
+        w.plotter.reset_camera()
+        return
+    bounds=tuple((min if i%2==0 else max)(b[i] for b in meshes) for i in range(6))
+    w.plotter.reset_camera(bounds=bounds)
+    w.plotter.reset_camera_clipping_range()
+    w.plotter.render()
+
+
+def toolbar(w,layout):
+    bar=QFrame()
+    bar.setObjectName('commands')
+    bar.setStyleSheet('''#commands{background:#edf3f6;border:1px solid #cedce4;border-radius:5px}
+        QToolButton{padding:6px;border-radius:4px;color:#193e51;font-size:12px}
+        QToolButton:hover,QToolButton:checked{background:#d4e5ed}
+        QToolButton:disabled{color:#8796a2}
+        QToolButton::menu-indicator{width:0}
+        QToolButton#run:enabled{background:#106c74;color:white}''')
+    row=QHBoxLayout(bar)
+    row.setContentsMargins(5,3,5,3)
+    row.setSpacing(3)
+    def button(text,slot=None,icon=None,tip=None):
+        b=QToolButton()
+        b.setText(text)
+        if icon is not None:
+            b.setIcon(w.style().standardIcon(icon))
+        if slot:
+            b.clicked.connect(slot)
+        if tip:
+            b.setToolTip(tip)
+        row.addWidget(b)
+        return b
+    w.panel_button=button('☰',lambda: w.left_panel_splitter.setVisible(w.left_panel_splitter.isHidden()),tip='Показать или скрыть панель')
+    save=button('',w.save_project,QStyle.SP_DialogSaveButton,'Сохранить · ПКМ — сохранить как…')
+    save.setContextMenuPolicy(Qt.CustomContextMenu)
+    save.customContextMenuRequested.connect(lambda _:w.save_project_as())
+    w.model_button=button('1  Модель ▾')
+    w.model_button.setPopupMode(QToolButton.InstantPopup)
+    w.model_button.setMenu(QMenu(w.model_button))
+    menu=w.model_button.menu()
+    menu.addAction('Импорт…',lambda: (w.tree.setCurrentItem(w.item_components),w.load_stl_import()))
+    menu.addAction('Полный самолёт',w.generate_full_aircraft)
+    menu.addSeparator()
+    for title,key in [('Фюзеляж','fuselage'),('Крыло','wing'),('Оперение','stabilizers'),('Компоненты','components')]:
+        menu.addAction(title,lambda _,k=key: navigate(w,getattr(w,'item_'+k)))
+    button('2  Полёт',lambda: navigate(w,w.item_rules))
+    w.mesh_page_button=button('3  Сетка',lambda: navigate(w,w.item_mesh))
+    w.build_now=button('Построить',w.make_mesh_from_bodies)
+    w.ribbon_btn_mesh=w.build_now
+    button('4  Решатель',lambda: navigate(w,w.item_solver))
+    w.ribbon_btn_run=button('▶  Запуск',w.start_calculation)
+    w.ribbon_btn_run.setObjectName('run')
+    w.ribbon_btn_pause=button('',w.pause_calculation,QStyle.SP_MediaPause,'Пауза')
+    w.ribbon_btn_resume=button('',w.resume_calculation,QStyle.SP_MediaPlay,'Продолжить')
+    w.ribbon_btn_cancel=button('',w.cancel_calculation,QStyle.SP_MediaStop,'Остановить расчёт')
+    row.addStretch()
+    w.fit_button=button('Вписать',lambda:fit_model(w),tip='Показать модель целиком (F)')
+    button('?',lambda: start_tour(w),tip='Обзор интерфейса')
+    layout.addWidget(bar)
+
+
+def navigate(w,node):
+    w.left_panel_splitter.show()
+    w.tree.setCurrentItem(node)
+    w.tree.scrollToItem(node)
+    w._settings_scroll.verticalScrollBar().setValue(0)
+
+
+def start_tour(w):
+    if getattr(w,'tour',None) is None:
+        w.left_panel_splitter.show()
+        w.tour=Tour(w)
+
+
+def install(w):
+    from ui.i18n import DisplayLanguage
+    w.display_language=DisplayLanguage(w)
+    QApplication.instance().installEventFilter(w.display_language)
+    w.navigation=Navigation(w)
+    QApplication.instance().installEventFilter(w.navigation)
+    w._plot_interactor.grabGesture(Qt.PinchGesture)
+    w.ribbon_btn_run.setToolTip(tr('Для запуска сначала постройте и проверьте сетку.'))
+    QShortcut(QKeySequence('F'),w,activated=lambda:fit_model(w))
+    view=w.menuBar().addMenu('Вид')
+    view.addAction('Вписать модель',lambda:fit_model(w))
+    view.addAction('Изометрия',lambda:w.plotter.view_isometric())
+    view.addAction('Спереди (−X)',lambda:w.plotter.view_yz(negative=True))
+    view.addAction('Сверху',lambda:w.plotter.view_xy())
+    view.addAction('Сбоку',lambda:w.plotter.view_xz())
+    view.addAction('Вписать всю сцену',lambda:w.plotter.reset_camera())
+    view.addAction('Показать или скрыть панель',w.panel_button.click)
+    wheel=view.addAction('Защитить поля от прокрутки')
+    wheel.setCheckable(True)
+    wheel.setChecked(w.navigation.protect)
+    def change_wheel(value):
+        w.navigation.protect=value
+        w.navigation.settings.setValue('protectWheel',value)
+    wheel.toggled.connect(change_wheel)
+    view.addAction('Обзор интерфейса',lambda:start_tour(w))
+    language=w.menuBar().addMenu('Язык')
+    for title,code in [('Русский','ru'),('English','en')]:
+        language.addAction(title,lambda _,c=code:set_language(w,c))
+    for splitter in (w.outer_splitter,w.left_panel_splitter,w.right_splitter):
+        splitter.setChildrenCollapsible(False)
+        splitter.setOpaqueResize(True)
+        splitter.setHandleWidth(5)
+    w.tree.setIndentation(10)
+    w.tree.setRootIsDecorated(False)
+    w.tree.setMinimumWidth(163)
+    w.tree.setMaximumWidth(245)
+    w.settings_container.setMinimumWidth(284)
+    w.settings_container.setMaximumWidth(510)
+    w.left_panel_splitter.setSizes([192,337])
+    w.right_panel_container.setMinimumWidth(240)
+    w.right_panel_container.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Expanding)
+    w.bottom_tabs.setMinimumHeight(115)
+    w.bottom_tabs.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+    w._plot_interactor.setMinimumSize(100,100)
+    w.outer_splitter.setSizes([530,max(330,w.width()-530)])
+    w.right_splitter.setSizes([450,210])
+    w.table.horizontalHeader().setMinimumSectionSize(32)
+    w.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    w.table.setWordWrap(False)
+    w.table.cellDoubleClicked.connect(lambda r,c: report_error(w,'Статус',w.table.item(r,c).text()) if c==5 else None)
+    w.settings_stack.currentChanged.connect(lambda _:w._settings_scroll.verticalScrollBar().setValue(0))
+    w.fuselage_fields=(w.f_length,w.f_diameter,w.f_nose_ratio,w.f_tail_ratio,w.f_pos_x,w.f_pos_y,w.f_pos_z)
+    w.fuselage_signature=None
+    for field in w.fuselage_fields:
+        field.valueChanged.connect(lambda _:sync_fuselage(w))
+    sync_fuselage(w)
+    translate_window(w)
+
+
+def sync_fuselage(w):
+    if not hasattr(w,'fuselage_fields'):
+        return
+    built=any(b.get('generated_fuselage') for b in w.bodies)
+    w.btn_gen_fuselage.setEnabled(not built or w.fuselage_signature!=tuple(f.value() for f in w.fuselage_fields))
+    available=w._get_fuselage_body() is not None
+    w.btn_auto_wing.setEnabled(available)
+    w.btn_export_fuselage.setEnabled(available)
+
+
+from PyQt5.QtWidgets import QStackedWidget
+
+
+class Pages(QStackedWidget):
+    """Size the inspector for the current page only."""
+    def sync(self,*_):
+        page=self.currentWidget()
+        if page:
+            layout=page.layout()
+            h=layout.totalHeightForWidth(self.width()) if layout and layout.hasHeightForWidth() else 0
+            self.setMinimumHeight(max(h,page.minimumSizeHint().height())+24)
+            self.updateGeometry()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if event.oldSize().width()!=event.size().width():
+            QTimer.singleShot(0,self.sync)
+
+    def sizeHint(self):
+        return self.currentWidget().sizeHint() if self.currentWidget() else super().sizeHint()
+
+    def minimumSizeHint(self):
+        return self.currentWidget().minimumSizeHint() if self.currentWidget() else super().minimumSizeHint()

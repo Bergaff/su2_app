@@ -39,7 +39,12 @@ qtwidgets = types.ModuleType("PyQt5.QtWidgets")
 qtcore = types.ModuleType("PyQt5.QtCore")
 qtgui = types.ModuleType("PyQt5.QtGui")
 
-_WIDGETS = ["QApplication", "QMainWindow", "QWidget", "QVBoxLayout",
+for module, names in [(qtcore, "QRect QSettings"), (qtgui, "QRegion QKeySequence QPainter QColor")]:
+    for name in names.split():
+        setattr(module, name, type(name, (_Base,), {}))
+
+_WIDGETS = ["QStylePainter", "QAbstractButton", "QAbstractScrollArea", "QStyledItemDelegate",
+            "QStyleOptionComboBox", "QShortcut", "QAbstractSpinBox", "QApplication", "QMainWindow", "QWidget", "QVBoxLayout",
            "QHBoxLayout", "QPushButton", "QLabel", "QTextEdit", "QGroupBox",
            "QFileDialog", "QMessageBox", "QProgressBar", "QTableWidget",
            "QTableWidgetItem", "QComboBox", "QCheckBox", "QSpinBox",

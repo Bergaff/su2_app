@@ -10,7 +10,8 @@ import pyvista as pv
 from pyvistaqt import QtInteractor
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                             QComboBox, QCheckBox, QFileDialog, QSlider, QMessageBox)
+                             QCheckBox, QFileDialog, QSlider, QMessageBox)
+from ui.i18n import Combo as QComboBox
 from PyQt5.QtCore import Qt
 from postprocessing.fields import flow_fields, point_scalar, delta_cp, result_note
 
