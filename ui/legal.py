@@ -210,6 +210,21 @@ def install_menu(main_window):
 
     menu = menu_bar.addMenu("Справка")
 
+    if "help_keys" in vars(main_window):
+        from ui.workspace import start_tour
+        from ui.context_help import Manual
+        from ui.guides import routes
+        guides = menu.addMenu("Пошаговые инструкции")
+
+        def populate():
+            guides.clear()
+            for index, (title, _) in enumerate(routes(main_window)):
+                guides.addAction(title, lambda checked=False, i=index: start_tour(main_window, i))
+
+        guides.aboutToShow.connect(populate)
+        menu.addAction("Руководство AeroOpt", lambda: Manual(main_window, "contents").show())
+        menu.addSeparator()
+
     def _tos():
         show_legal_document(main_window, "tos")
 

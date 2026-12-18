@@ -132,6 +132,66 @@ class Tests(unittest.TestCase):
             w.project_saved = True
             w.close()
 
+    def test_guides_and_automatic_flow(self):
+        from ui import workspace
+        import pyvista as pv
+        import numpy as np
+        app = QApplication.instance() or QApplication([])
+        plot = Mock(interactor=QWidget())
+        with patch.object(mw, "QtInteractor", return_value=plot), \
+             patch.object(mw, "_LICENSE_AVAILABLE", False), \
+             patch.object(mw.MainWindow, "_check_pending_session"), \
+             patch.object(mw.MainWindow, "_check_first_launch"), \
+             patch.object(workspace, "QSettings") as settings:
+            settings.return_value.value.side_effect = lambda key, default, **kw: default
+            w = mw.MainWindow()
+            w.resize(960, 600)
+            w.show()
+            app.processEvents()
+            self.assertIs(w.menuBar().cornerWidget(), w.save_button)
+            workspace.start_tour(w)
+            for i, (title, steps) in enumerate(w.tour.routes):
+                w.tour.route.setCurrentIndex(i)
+                for j in range(len(steps)):
+                    w.tour.step(j)
+                    app.processEvents()
+                    self.assertFalse(w.tour.focus_rect.isEmpty(), (title, j))
+                    self.assertTrue(w.rect().contains(w.tour.card.geometry()), (title, j))
+            w.tour.close()
+            self.assertIs(w.tree.currentItem(), w.item_components)
+            w.session = CalculationSession(str(self.root))
+            w.session.results = self.rows
+            for i in range(len(self.rows)):
+                folder = self.root / str(i)
+                folder.mkdir()
+                w.session.case_dirs.append(str(folder))
+                if i < 3:
+                    grid = pv.ImageData(dimensions=(3,3,3)).cast_to_unstructured_grid()
+                    grid["Pressure"] = np.arange(grid.n_points) + i
+                    grid["Velocity"] = np.ones((grid.n_points,3))
+                    grid.save(folder / "surface_flow.vtu")
+                    grid.save(folder / "flow.vtu")
+            self.rows[1]["error"] = True
+            w._restore_rows(self.rows)
+            w.tree.setCurrentItem(w.item_flow_viz)
+            self.assertEqual(w.flow_point.count(), 2)
+            self.assertIn("Pressure", w.flow_range.text())
+            w.combo_scalar.setCurrentText("Velocity")
+            self.assertIn("Velocity_mag", w.flow_range.text())
+            w.flow_point.setCurrentIndex(1)
+            self.assertEqual(Path(w.surface_path).parent.name, "2")
+            self.assertIn("Velocity_mag", w.flow_range.text())
+            w.field_position.setValue(1)
+            w.field_mode.setCurrentText("Сечение")
+            self.assertIsNotNone(w.current_volume_mesh)
+            self.assertIn("Velocity_mag", w.flow_range.text())
+            w.mode_box.setCurrentIndex(1)
+            self.assertFalse(w.combo_scalar.isEnabled())
+            self.assertIsNone(w.current_surface_mesh)
+            self.assertFalse(w.flow_range.text())
+            w.hide()
+            w.deleteLater()
+
     def test_compact_workspace(self):
         from ui import i18n, workspace, studio
         from PyQt5.QtCore import QSettings

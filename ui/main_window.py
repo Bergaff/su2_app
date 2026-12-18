@@ -594,6 +594,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.session_runner = None
         self.current_selected_body_index = -1
         self.flow_arrow_actor = None
+        self._stale_flow_session = None
         self.current_surface_mesh = None
         self.surface_path = None
         # Камера запоминается между перерисовками карты поля. Сбрасывается
@@ -1738,9 +1739,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.chk_show_volume.stateChanged.connect(self.render_flow_scene)
         self.chk_show_arrows = QCheckBox("Стрелки скорости")
         self.chk_show_arrows.stateChanged.connect(self.render_flow_scene)
-        self.btn_show_flow = QPushButton("Визуализировать обтекание")
-        self.btn_show_flow.clicked.connect(self.show_flow_field)
-        self.btn_show_flow.setEnabled(False)
+        self.flow_point = QComboBox()
+        self.flow_point.currentIndexChanged.connect(self._select_flow_point)
+        v_lay.addRow("Точка расчёта", self.flow_point)
         v_lay.addRow("Карта поля:", self.combo_scalar)
         v_lay.addRow(self.chk_show_volume)
         self.field_mode = QComboBox()
@@ -1788,8 +1789,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.flow_range.setWordWrap(True)
         v_lay.addRow(self.flow_range)
         v_lay.addRow(self.probe_info)
-        for title, action in (("Применить вид", self.render_flow_scene),
-                              ("Cp(x/c) при заданном Y", self._plot_chord),
+        for title, action in (("Cp(x/c) при заданном Y", self._plot_chord),
                               ("Открыть файл поверхности…", self._open_surface),
                               ("Сравнить с другой поверхностью…", self._compare_flow),
                               ("Серия углов и MP4…", self._flow_series),
@@ -1797,7 +1797,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             button = QPushButton(title)
             button.clicked.connect(action)
             v_lay.addRow(button)
-        v_lay.addRow(self.btn_show_flow)
+        self.field_mode.currentIndexChanged.connect(self.render_flow_scene)
+        self.field_axis.currentIndexChanged.connect(self.render_flow_scene)
+        for control in (self.field_position, self.iso_level, self.wake_reference):
+            control.setKeyboardTracking(False)
+            control.valueChanged.connect(self.render_flow_scene)
         lay_viz.addWidget(vg)
         self.settings_stack.addWidget(self.page_flow_viz)
 
@@ -3127,6 +3131,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.settings_stack.setCurrentWidget(page)
                 self.lbl_settings_header.setText(item.text(0))
                 self.lbl_settings_header.setToolTip("")
+                if item is self.item_flow_viz and not getattr(self, "tour", None):
+                    self._refresh_flow_points()
                 return
 
     # =============================================================
@@ -3360,6 +3366,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
     def _apply_project(self, data):
         self.hide_gizmo()
+        self._reset_flow()
         self.plotter.clear()
         self.plotter.add_axes()
         self.bodies.clear()
@@ -3633,13 +3640,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.mode_box.clear()
         self._mode_keys.clear()
         self.mode_box.blockSignals(False)
-        self.btn_show_flow.setEnabled(False)
-        self.current_surface_mesh = self.current_volume_mesh = self.probe_mesh = None
-        self.latest_case_dir = None
-        self.surface_path = None
-        self.flow_range.clear()
-        self.flow_quality.clear()
-        self.probe_info.clear()
+        self._discard_flow_scene()
+        self._reset_flow()
         self.result_edits.clear()
         self.table.setRowCount(0)
         self.all_results = []
@@ -3648,6 +3650,26 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.btn_copy_csv.setEnabled(False)
         self.sp_w["out"].clear()
         self._last_aeroelastic = self._last_structural = self._last_balance = None
+
+    def _reset_flow(self):
+        blocked = self.flow_point.blockSignals(True)
+        self.flow_point.clear()
+        self.flow_point.blockSignals(blocked)
+        self.flow_point.setEnabled(False)
+        self.flow_point.setToolTip("")
+        self._manual_surface = None
+        self._clear_surface()
+
+    def _clear_surface(self):
+        self._flow_scene_ready = False
+        self.current_surface_mesh = self.current_volume_mesh = self.probe_mesh = None
+        self.latest_case_dir = None
+        self.surface_path = None
+        self.flow_range.clear()
+        self.flow_quality.clear()
+        self.probe_info.clear()
+        self.combo_scalar.clear()
+        self.combo_scalar.setEnabled(False)
 
     # =============================================================
     # UI-ОБРАБОТЧИКИ КОМПОНЕНТОВ
@@ -5123,6 +5145,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if self.mesh_ready:
             self.plotter.remove_actor("volume_mesh", reset_camera=False)
         self.mesh_ready = False
+        if self.session:
+            self._stale_flow_session = self.session
+            if self.current_surface_mesh is not None:
+                self._discard_flow_scene()
+                self._reset_flow()
         if hasattr(self, "btn_run"):
             self.btn_run.setEnabled(False)
             self.ribbon_btn_run.setEnabled(False)
@@ -5311,7 +5338,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.btn_run.setEnabled(True)
             self.ribbon_btn_run.setEnabled(True)
             self.ribbon_btn_run.setToolTip("")
-            self.btn_show_flow.setEnabled(False)
+            self._stale_flow_session = self.session
+            self._reset_flow()
             self.lbl_su2_status.setText("Готово: Сетка успешно построена")
             self.lbl_su2_status.setStyleSheet("color: #2E6B45; font-weight: bold;")
         else:
@@ -5643,6 +5671,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._store_run()
         self._clear_results()
         self.session = CalculationSession(WORK_DIR_BASE)
+        self._stale_flow_session = None
         # Запоминаем качество сетки — это влияет на INNER_ITER в config.cfg
         mesh_quality_now = self.combo_mesh_quality.currentText()
         # Гибридный GPU-режим. Если пользователь выбрал «CPU+GPU»,
@@ -5879,7 +5908,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._clock_end()
         self.btn_save_csv.setEnabled(True)
         self.btn_copy_csv.setEnabled(True)
-        self.btn_show_flow.setEnabled(True)
+        if self.tree.currentItem() is self.item_flow_viz and not getattr(self, "tour", None):
+            self._refresh_flow_points()
         QApplication.alert(self)
         self._autosave()
         n_fail = sum(bool(r.get("error")) for r in self.all_results)
@@ -6642,97 +6672,60 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             f.write(self.polar_csv_text())
         QMessageBox.information(self, "Готово", f"Сохранено: {path}")
 
-    def show_flow_field(self):
-        if not os.path.exists(WORK_DIR_BASE):
-            self.log_text.append("Внимание: Каталог расчётов не существует. Сначала постройте сетку и запустите расчёт.")
-            return
-        cases = [d for d in os.listdir(WORK_DIR_BASE)
-                 if os.path.isdir(os.path.join(WORK_DIR_BASE, d))]
-        if not cases:
-            self.log_text.append("Внимание: Нет ни одной папки расчёта. Запустите расчёт хотя бы раз.")
-            return
-        latest = max(cases, key=lambda d: os.path.getmtime(os.path.join(WORK_DIR_BASE, d)))
-        latest_top = os.path.join(WORK_DIR_BASE, latest)
+    def _refresh_flow_points(self, preferred=None):
+        # Never guess from directory timestamps: another project may be newer.
+        box = self.flow_point
+        previous = preferred or box.currentData()
+        blocked = box.blockSignals(True)
+        try:
+            box.clear()
+            if (self.session and self.session is not self._stale_flow_session
+                    and self.session.results == self.all_results):
+                for i, row in enumerate(self.all_results):
+                    if row.get("error") or self.table.isRowHidden(i):
+                        continue
+                    directory = self.session.case_dir_for(i)
+                    if not directory:
+                        continue
+                    for name in ("surface_flow.vtu", "surface_flow.vtu.vtu",
+                                 "surface_flow.vtk", "surface.vtu", "surface.vtk"):
+                        path = os.path.join(directory, name)
+                        if os.path.isfile(path):
+                            warning = " ⚠" if row.get("converged") is False else ""
+                            box.addItem(f"{i+1} · α={row.get('aoa', '?')}°{warning}", path)
+                            break
+            manual = getattr(self, "_manual_surface", None)
+            if manual and box.findData(manual) < 0:
+                box.addItem(os.path.basename(manual), manual)
+            if previous and box.findData(previous) >= 0:
+                box.setCurrentIndex(box.findData(previous))
+            box.setEnabled(bool(box.count()))
+        finally:
+            box.blockSignals(blocked)
+        self._select_flow_point()
 
-        # Структура бывает двух видов:
-        #   1. WORK_DIR_BASE/case_<id>/<files>            (старый код)
-        #   2. WORK_DIR_BASE/case_<id>/aoa_<dir>/<files>  (текущий код)
-        # Ищем поверхность в обоих вариантах, с приоритетом у вложенного.
-        candidate_dirs = []
-        subdirs = [os.path.join(latest_top, sd)
-                   for sd in os.listdir(latest_top)
-                   if os.path.isdir(os.path.join(latest_top, sd))]
-        if subdirs:
-            # Берём самый свежий aoa_*
-            latest_subdir = max(
-                subdirs,
-                key=lambda d: os.path.getmtime(d),
-            )
-            candidate_dirs.append(latest_subdir)
-        candidate_dirs.append(latest_top)
-
-        if self.session and self.session.results != self.all_results:
-            QMessageBox.information(self, "Поля", "Серия отличается от исходной. Откройте файл поверхности вручную.")
+    def _select_flow_point(self, *_):
+        path = self.flow_point.currentData()
+        self.flow_point.setToolTip(path or "")
+        if path and path == self.surface_path and self.current_surface_mesh is not None:
+            self.render_flow_scene()
             return
-        if self.session and self.session.results == self.all_results:
-            choices = [(idx, row) for idx, row in enumerate(self.all_results)
-                       if not self.table.isRowHidden(idx) and not row.get("error")]
-            if not choices:
-                self.log_text.append("Нет успешных точек в выбранном режиме.")
-                return
-            idx = choices[0][0]
-            if len(choices) > 1:
-                names = [f"{i+1} · α={r['aoa']}°" for i, r in choices]
-                name, ok = QInputDialog.getItem(self, "Поля SU2", "Точка", names, 0, False)
-                if not ok:
-                    return
-                idx = choices[names.index(name)][0]
-            candidate_dirs = [self.session.case_dir_for(idx)]
-            latest_top = candidate_dirs[0]
-        surface_file = None
-        for d in candidate_dirs:
-            for fname in ("surface_flow.vtu", "surface_flow.vtu.vtu",
-                          "surface_flow.vtk", "surface.vtu", "surface.vtk"):
-                fp = os.path.join(d, fname)
-                if os.path.exists(fp):
-                    surface_file = fp
-                    self.latest_case_dir = d
-                    break
-            if surface_file:
-                break
+        if path:
+            self._load_surface(path)
+        else:
+            self._discard_flow_scene()
+            self.flow_quality.setText(tr("Нет поверхности для выбранного режима. Откройте файл поверхности VTU или VTK."))
 
-        if not surface_file:
-            # Подробный отчёт: что реально лежит в обеих папках
-            self.log_text.append("Внимание: Файл поверхности не найден")
-            self.log_text.append(f"   Корневая папка расчёта: {latest_top}")
-            for d in candidate_dirs:
-                try:
-                    on_disk = sorted(os.listdir(d))
-                except Exception as e:
-                    on_disk = [f"<не удалось прочитать: {e}>"]
-                self.log_text.append(f"   {os.path.relpath(d, WORK_DIR_BASE) or '.'}/")
-                if on_disk:
-                    self.log_text.append(f"      {len(on_disk)} файлов:")
-                    for f in on_disk[:20]:
-                        self.log_text.append(f"        • {f}")
-                    if len(on_disk) > 20:
-                        self.log_text.append(f"        … и ещё {len(on_disk) - 20}")
-                else:
-                    self.log_text.append("      (папка пуста)")
-            self.log_text.append(
-                "   Возможные причины:\n"
-                "     1. В mesh.su2 маркер 'airfoil' пустой (MARKER_ELEMS= 0) —\n"
-                "        самолёт не вырезан из сетки.\n"
-                "     2. SU2 упал с ошибкой раньше записи .vtu — откройте\n"
-                "        su2_stdout.log / console.log в папке расчёта.\n"
-                "     3. config.cfg не содержит VOLUME/SURFACE_FILENAME\n"
-                "        (должен — мы это добавили в обоих шаблонах)."
-            )
-            return
-        self._load_surface(surface_file)
+    def _discard_flow_scene(self):
+        had_surface = self.current_surface_mesh is not None
+        self._clear_surface()
+        if had_surface:
+            self._draw_flow_bodies()
+            self.plotter.render()
 
     def _field_controls(self, mode):
         cut = mode in ("Завихренность", "Сечение")
+        self.field_position.setEnabled(cut or mode == "След по X")
         self.field_axis.setEnabled(cut)
         self.slice_slider.setEnabled(cut or mode == "След по X")
         self.iso_level.setEnabled(mode in ("Изобара","Изоскорость"))
@@ -6746,7 +6739,6 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         axis = "x" if self.field_mode.currentText() == "След по X" else self.field_axis.currentText()
         low, high = np.array(self.current_volume_mesh.bounds).reshape(3, 2)["xyz".index(axis)]
         self.field_position.setValue(low + (high-low)*position/1000)
-        self.render_flow_scene()
 
     def _compare_flow(self):
         if not getattr(self, "surface_path", None):
@@ -6784,7 +6776,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def _open_surface(self):
         path, _ = QFileDialog.getOpenFileName(self, "Поверхность SU2", "", "VTK (*.vtu *.vtk *.vtp)")
         if path:
-            self._load_surface(path)
+            self._manual_surface = path
+            self._refresh_flow_points(path)
 
     def _save_scene(self):
         path, _ = QFileDialog.getSaveFileName(self, "Вид 3D", "view.png", "PNG (*.png)")
@@ -6822,18 +6815,36 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             from postprocessing.fields import result_note
             self.flow_quality.setText(result_note(surface_file))
             self.current_volume_mesh = None
-            self._flow_scene_ready = False
-            self.combo_scalar.blockSignals(True)
-            self.combo_scalar.clear()
-            self.combo_scalar.blockSignals(False)
             self.render_flow_scene()
         except Exception as e:
-            self.log_text.append(f"Внимание: Ошибка чтения поверхности: {e}")
-        QApplication.restoreOverrideCursor()
+            self._discard_flow_scene()
+            message = tr("Не удалось открыть поверхность") + f" · {e}"
+            self.flow_quality.setText(message)
+            self.log_text.append(message)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _draw_flow_bodies(self):
+        self.hide_gizmo()
+        self.plotter.clear()
+        self.plotter.add_axes()
+        for b in self.bodies:
+            if b.get("visible", True):
+                b["actor"] = self.plotter.add_mesh(b["mesh"], color=b.get("color", (0.5, 0.5, 0.5)),
+                                      opacity=0.7, show_edges=self.model_edges)
+                if b.get("scene_hidden"):
+                    b["actor"].SetVisibility(False)
 
     def render_flow_scene(self, *args):
         if self.current_surface_mesh is None:
             return
+        try:
+            self._render_flow_scene()
+        except Exception as exc:
+            self.probe_info.setText(str(exc))
+            self.log_text.append(f"Ошибка отображения поля · {exc}")
+
+    def _render_flow_scene(self):
         # Переключение карты поля перерисовывает сцену целиком, а clear()
         # убирает все актёры — вместе с этим уезжает и вид. Пользователь
         # крутит модель один раз и ожидает, что смена отображаемой величины
@@ -6844,15 +6855,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 saved_camera = self.plotter.camera.copy()
             except Exception:
                 saved_camera = None
-        self.hide_gizmo()
-        self.plotter.clear()
-        self.plotter.add_axes()
-        for b in self.bodies:
-            if b.get("visible", True):
-                b["actor"] = self.plotter.add_mesh(b["mesh"], color=b.get("color", (0.5, 0.5, 0.5)),
-                                      opacity=0.7, show_edges=self.model_edges)
-                if b.get("scene_hidden"):
-                    b["actor"].SetVisibility(False)
+        self._draw_flow_bodies()
         from postprocessing.fields import arrows, velocity_scene, flow_fields
         self.probe_mesh = None
         self.flow_range.clear()
@@ -6959,7 +6962,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.flow_range.setText(
                     f"{scalar_name} · мин. {finite.min():.6g} · макс. {finite.max():.6g}")
                 self.plotter.add_mesh(surface, scalars=scalar_name, cmap="jet",
-                                      show_scalar_bar=True)
+                                      scalar_bar_args=dict(position_x=.16, position_y=.03,
+                                                           width=.68, height=.12, n_labels=3,
+                                                           fmt="%.4g", title_font_size=13,
+                                                           label_font_size=11))
             else:
                 self.plotter.add_mesh(surface, color="lightblue", show_edges=True)
                 self.log_text.append(f"Внимание: Не удалось отобразить поле {field}")

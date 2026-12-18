@@ -192,6 +192,8 @@ class ResultsMixin:
         self.sp_w["out"].clear()
         self._last_balance = self._last_structural = self._last_aeroelastic = None
         self.plot_canvas.update_plots(self._active_rows())
+        if self.tree.currentItem() is self.item_flow_viz and not getattr(self, "tour", None):
+            self._refresh_flow_points()
         self.project_saved = False
 
     def _active_rows(self):
@@ -217,6 +219,8 @@ class ResultsMixin:
         key = self.mode_box.currentData()
         for i, row in enumerate(self.all_results):
             self.table.setRowHidden(i, key is not None and condition(row) != key)
+        if self.tree.currentItem() is self.item_flow_viz and not getattr(self, "tour", None):
+            self._refresh_flow_points()
         self.plot_canvas.update_plots(self._active_rows())
         self.sp_w["out"].clear()
         self._last_balance = self._last_structural = self._last_aeroelastic = None

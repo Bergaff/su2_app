@@ -150,12 +150,9 @@ class Tour(QWidget):
         self.w = w
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.steps = [
-            (w.item_components,w.model_button,'Перетащите STL или CAD на окно. Здесь же можно создать самолёт из параметров.'),
-            (w.item_rules,w.combo_flight_preset,'Задайте скорость, высоту и угол атаки. Пресеты заполняют поля примерами. После изменения нажмите «Применить».'),
-            (w.item_mesh,w.ribbon_btn_mesh,'Выберите форму области и качество. Постройте сетку и дождитесь проверки её границ.'),
-            (w.item_solver,w.ribbon_btn_run,'Укажите SU2_CFD, проверьте лицензию и запустите расчёт. Рядом находятся пауза и остановка.'),
-            (w.item_results,w.bottom_tabs,'Смотрите прогресс и результаты на вкладках. Чтобы снова увидеть всю модель, нажмите F.')]
+        from ui.guides import routes
+        self.routes = routes(w)
+        self.steps = self.routes[0][1]
         self.panel_hidden = w.settings_container.isHidden()
         self.start_item = w.tree.currentItem() or w.item_rules
         self.start_scroll = w._settings_scroll.verticalScrollBar().value()
@@ -163,6 +160,12 @@ class Tour(QWidget):
         self.card.setObjectName('tour')
         self.card.setStyleSheet('#tour {background:white;border:1px solid #477995;border-radius:9px;} #tour QLabel {color:#193e51;}')
         layout=QVBoxLayout(self.card)
+        self.route = QComboBox()
+        self.route.addItems([title for title, _ in self.routes])
+        self.route.setAccessibleName(tr('Пошаговые инструкции'))
+        self.route.setMaxVisibleItems(15)
+        self.route.currentIndexChanged.connect(self.choose)
+        layout.addWidget(self.route)
         self.title=QLabel()
         self.title.setStyleSheet('font-weight:bold;font-size:14px;color:#0f5269')
         self.info=QLabel()
@@ -185,6 +188,10 @@ class Tour(QWidget):
         self.raise_()
         self.setFocus()
 
+    def choose(self, index):
+        self.steps = self.routes[index][1]
+        self.step(0)
+
     def step(self,i):
         if i>=len(self.steps):
             self.close()
@@ -201,13 +208,22 @@ class Tour(QWidget):
         QTimer.singleShot(0,self.position)
 
     def position(self):
+        if self.w._settings_scroll.isAncestorOf(self.target):
+            self.w._settings_scroll.ensureWidgetVisible(self.target, 4, 12)
         self.focus_rect=QRect(self.target.mapTo(self.w,QPoint()),self.target.size()).adjusted(-4,-4,4,4)
+        if self.w._settings_scroll.isAncestorOf(self.target):
+            viewport = self.w._settings_scroll.viewport()
+            self.focus_rect = self.focus_rect.intersected(QRect(viewport.mapTo(self.w,QPoint()),viewport.size()))
         self.card.setFixedWidth(min(self.width()-24,355))
         self.card.adjustSize()
         y=self.focus_rect.bottom()+14
         if y+self.card.height()>self.height():
             y=self.focus_rect.top()-self.card.height()-14
-        self.card.move(max(10,min(self.focus_rect.left(),self.width()-self.card.width()-10)),max(10,y))
+        x = self.focus_rect.left()
+        if y < 10 and self.focus_rect.right()+self.card.width()+24 < self.width():
+            x = self.focus_rect.right()+12
+            y = self.focus_rect.top()
+        self.card.move(max(10,min(x,self.width()-self.card.width()-10)),max(10,min(y,self.height()-self.card.height()-10)))
         self.update()
 
     def paintEvent(self,e):
@@ -262,7 +278,13 @@ def toolbar(w,layout):
         row.addWidget(b)
         return b
     w.panel_button=button('☰',lambda:studio.toggle_inspector(w),tip='Показать или скрыть настройки')
-    save=button('',w.save_project,QStyle.SP_DialogSaveButton,'Сохранить · ПКМ — сохранить как…')
+    w.save_button = save = QToolButton(w.menuBar())
+    save.setAutoRaise(True)
+    save.setIcon(w.style().standardIcon(QStyle.SP_DialogSaveButton))
+    save.setToolTip('Сохранить · ПКМ — сохранить как…')
+    save.setAccessibleName(tr('Сохранить проект'))
+    save.clicked.connect(w.save_project)
+    w.menuBar().setCornerWidget(save, Qt.TopRightCorner)
     save.setContextMenuPolicy(Qt.CustomContextMenu)
     save.customContextMenuRequested.connect(lambda _:w.save_project_as())
     w.steps=[]
@@ -300,7 +322,7 @@ def toolbar(w,layout):
     row.addStretch()
     w.search_button=button('Ctrl+K',tip='Поиск команд…')
     w.fit_button=button('Вписать',lambda:fit_model(w),tip='Показать модель целиком (F)')
-    button('?',lambda: start_tour(w),tip='Обзор интерфейса')
+    button('?',lambda: start_tour(w),tip='Пошаговые инструкции')
     layout.addWidget(bar)
 
 
@@ -312,10 +334,11 @@ def navigate(w,node):
     w._settings_scroll.verticalScrollBar().setValue(0)
 
 
-def start_tour(w):
+def start_tour(w, route=0):
     if getattr(w,'tour',None) is None:
         studio.dismiss(w)
         w.tour=Tour(w)
+    w.tour.route.setCurrentIndex(route)
 
 
 def install(w):
