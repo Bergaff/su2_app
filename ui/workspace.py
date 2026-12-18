@@ -39,6 +39,9 @@ def cfd_error(aoa,reason):
     if any(key in msg for key in ('token','лиценз','license')):
         tip=('Проверьте статус лицензии и соединение с сервером перед повторным запуском.',
              'Check license status and connectivity to the license server before retrying.')
+    elif 'невязка не улучшалась' in msg:
+        tip=('Сравните динамику невязки, Cl и Cd на вкладке «Ход расчёта».',
+             'Check the residual, Cl and Cd trends in Progress.')
     elif any(key in msg for key in ('nan','diverg','расход','расходим','floating point')):
         tip=('Проверьте качество ячеек и единицы модели. Повторите точку с меньшим CFL.',
              'Check cell quality and model units. Retry this point with a lower CFL.')
@@ -349,7 +352,11 @@ def install(w):
     w.table.horizontalHeader().setMinimumSectionSize(32)
     w.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
     w.table.setWordWrap(False)
-    w.table.cellDoubleClicked.connect(lambda r,c: report_error(w,'Статус',w.table.item(r,c).text()) if c==5 else None)
+    def status_details(row, column):
+        cell = w.table.item(row, column)
+        if column == 5 and cell:
+            report_error(w, 'Статус', cell.toolTip() or cell.text())
+    w.table.cellDoubleClicked.connect(status_details)
     w.settings_stack.currentChanged.connect(lambda _:w._settings_scroll.verticalScrollBar().setValue(0))
     w.fuselage_fields=(w.f_length,w.f_diameter,w.f_nose_ratio,w.f_tail_ratio,w.f_pos_x,w.f_pos_y,w.f_pos_z)
     w.fuselage_signature=None

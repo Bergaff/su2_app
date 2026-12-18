@@ -266,7 +266,9 @@ _HISTORY_LINE = re.compile(r"^\s*(\d+)\s*\|\s*([-\deE.+]+)")
 # Параметры детектора застоя. Вынесены в константы, чтобы их можно было
 # менять и проверять тестами, не запуская SU2.
 STALL_PATIENCE = 1000   # итераций без нового минимума невязки
-STALL_RISE = 0.15       # насколько log10(res) выше минимума — уже застой
+STALL_RISE = 0.15       # рост относительно минимума вдали от цели
+STALL_LOW_RMS = -4.0    # граница раннего отсечения, НЕ критерий сходимости
+STALL_SPIKE_GRACE = 100 # не прерывать по одиночному скачку после низкой невязки
 STALL_START = 50        # не судить раньше: совпадает с CONV_STARTITER
 STALL_FLAT_MARGIN = 1.0  # порядков до цели сходимости — дальше ждать нечего
 DEFAULT_CONV_MINVAL = -7.0  # как в CONV_RESIDUAL_MINVAL у config_builder
@@ -304,31 +306,17 @@ def stall_verdict(it, rms, best_rms, best_iter,
     Возвращает ``(best_rms, best_iter, причина)``: причина — строка, если
     расчёт пора прерывать, иначе ``None``.
 
-    Логика простая и намеренно консервативная. Сходящийся расчёт регулярно
-    ставит новые минимумы невязки, поэтому ``best_iter`` идёт рядом с
-    текущей итерацией. Если нового минимума нет уже ``patience`` итераций
-    И текущая невязка выше лучшего значения больше чем на ``rise`` — это не
-    колебание адаптивного CFL, а расчёт, который никуда не идёт.
-
-    Именно такой была реальная картина на импортированном крыле:
-    log10(res) 0.410 -> 0.615 -> 0.715 -> 0.760 за 4500 итераций,
-    35 минут 26 секунд, и сессия отчиталась «1 успешных».
-
-    Отдельно разбирается второй случай — невязка не растёт, а просто
-    стоит на месте. На том же крыле после починки справочных данных
-    log10(res) встал на -1.889 на итерации 1500 и не сдвинулся до 4500.
-    Условие «выше минимума на rise» здесь не срабатывает: текущее
-    значение равно лучшему. Но и сходимостью это не является — SU2 сам
-    остановился бы, дойдя до CONV_RESIDUAL_MINVAL. Поэтому плоская
-    невязка тоже считается застоем, если до цели сходимости ещё больше
-    ``flat_margin`` порядков.
-
-    NaN сюда не попадает — его считает отдельный счётчик в цикле.
+    Детектор экономит время при явном застое вдали от цели. Старый
+    минимум может оказаться одиночным провалом при адаптации CFL.
+    На низких невязках оставляем решение за SU2, даже если его цель
+    строже. Отсутствие причины прерывания не означает сходимость.
     """
     if rms != rms:
         return best_rms, best_iter, None
     if best_rms is None or rms < best_rms:
         return rms, it, None
+    if rms <= max(STALL_LOW_RMS, conv_minval):
+        return best_rms, best_iter, None
     if it >= start and it - best_iter >= patience:
         if rms > best_rms + rise:
             return best_rms, best_iter, (
@@ -340,7 +328,7 @@ def stall_verdict(it, rms, best_rms, best_iter,
             return best_rms, best_iter, (
                 "Расчёт встал: невязка не улучшалась %d итераций и "
                 "осталась на log10(res)=%.3f при цели сходимости %.1f. "
-                "До неё больше порядка — дальше считать бессмысленно."
+                "Остановка по правилу раннего прерывания AeroOpt."
                 % (it - best_iter, best_rms, conv_minval))
     return best_rms, best_iter, None
 
@@ -418,6 +406,7 @@ def parse_history(case_dir: str):
                     return header.index(nm)
             return None
 
+        iiter = col("inner_iter", "iter")
         icl = col("cl")
         icd = col("cd")
         icm = col("cmy", "cm", "cmz")
@@ -437,6 +426,8 @@ def parse_history(case_dir: str):
             if len(parts) <= max(icl, icd):
                 continue
             try:
+                if iiter is not None and iiter < len(parts) and parts[iiter].isdigit():
+                    out["last_iter"] = int(parts[iiter])
                 out["cl"] = float(parts[icl])
                 out["cd"] = float(parts[icd])
                 if icm is not None and len(parts) > icm:
@@ -740,6 +731,7 @@ class SU2Worker:
                 self.log_cb(f"Изменение лимита CPU недоступно ({exc})")
 
         max_iter = 300
+        check_limit = False
         conv_minval = DEFAULT_CONV_MINVAL
         try:
             with open(cfg_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -752,27 +744,27 @@ class SU2Worker:
                 if m:
                     max_iter = int(m.group(1)) or 300
                 # Цель сходимости нужна детектору застоя: плоская невязка
-                # вдали от неё — это застой, а рядом с ней — сходимость.
+                # вдали от неё может указывать на застой.
                 mc = re.search(
-                    r"^\s*CONV_RESIDUAL_MINVAL\s*=\s*(-?[\d.]+)",
+                    r"^\s*CONV_RESIDUAL_MINVAL\s*=\s*([-+\d.eE]+)",
                     _cfg_text,
                     re.M,
                 )
                 if mc:
                     conv_minval = float(mc.group(1))
+                    # An explicit CONV_FIELD can monitor drag or another quantity.
+                    check_limit = bool(m and int(m.group(1)) > 0 and not re.search(
+                        r"^\s*CONV_FIELD\s*=", _cfg_text, re.M | re.I))
         except Exception:
             pass
 
         nan_count = 0
         last_rms = None
-        # === Детектор застоя и расходимости ============================
-        # Раньше единственной защитой был NaN: расчёт с монотонно растущей
-        # невязкой крутил все INNER_ITER до конца. На импортированном крыле
-        # это были 35 минут 26 секунд, невязка за это время выросла
-        # 0.410 -> 0.760, а сессия всё равно отчиталась «1 успешных».
-        # Теперь: если новый минимум невязки не появлялся STALL_PATIENCE
-        # итераций и текущая невязка выше минимума более чем на STALL_RISE
-        # — расчёт прерывается с понятным сообщением.
+        # После выхода из области малой невязки даём краткому скачку
+        # затухнуть. Устойчивый рост и NaN всё ещё прерывают расчёт.
+        low_at = None
+        plateau_logged = False
+        patience = stall_patience_for(max_iter)
         best_rms = None
         best_iter = 0
         # =================================================================
@@ -816,16 +808,21 @@ class SU2Worker:
                 last_rms = rms
                 best_rms, best_iter, stall_why = stall_verdict(
                     it, rms, best_rms, best_iter,
-                    patience=stall_patience_for(max_iter),
-                    conv_minval=conv_minval)
-                if stall_why:
+                    patience=patience, conv_minval=conv_minval)
+                if math.isfinite(rms) and rms <= max(STALL_LOW_RMS, conv_minval):
+                    low_at = it
+                    if not plateau_logged and it - best_iter >= patience:
+                        self.log_cb(
+                            f"Низкая невязка log10(res)={rms:.3f}, цель {conv_minval:g}. "
+                            "SU2 продолжает расчёт. Проверьте динамику Cl и Cd.")
+                        plateau_logged = True
+                if stall_why and (low_at is None or it - low_at >= STALL_SPIKE_GRACE):
                     proc.terminate()
                     _r = self._result(
                         aoa, False,
                         stall_why + "\n"
-                        "Норма должна падать до -4…-6, здесь она стоит или "
-                        "растёт — дальше считать бессмысленно, поэтому "
-                        "расчёт прерван.\n\n"
+                        f"AeroOpt остановил SU2 на итерации {it}. "
+                        f"CONV_RESIDUAL_MINVAL = {conv_minval:g}.\n\n"
                         "Что попробовать:\n"
                         "  1. Пересобрать сетку после изменения геометрии.\n"
                         "  2. Снять галочку «Быстрый CFL» или снизить "
@@ -926,6 +923,15 @@ class SU2Worker:
 
         res = self._result(aoa, True, rms=hist.get("rms"))
         res.update(hist)
+        # Read the final CSV iteration, not the number of saved samples or
+        # the historical minimum. A clean process exit is not convergence.
+        if (check_limit and hist.get("last_iter", -1) >= max_iter - 1
+                and hist.get("rms") is not None and hist["rms"] > conv_minval):
+            note = (f"Достигнут лимит {max_iter} итераций. Последняя невязка "
+                    f"log10(res)={hist['rms']:.3f}, цель {conv_minval:g}. "
+                    "Сходимость не подтверждена. Коэффициенты сохранены для проверки.")
+            res.update(converged=False, convergence_note=note)
+            self.log_cb("Внимание: " + note)
         if hist.get("half_model"):
             res["half_model"] = True
             self.log_cb(
@@ -1479,7 +1485,7 @@ class OptimizationWorker(QThread):
             # =============================================================
             res = worker.run(fp.aoa)
             results.append(res)
-            if not res.get("error"):
+            if not res.get("error") and res.get("converged") is not False:
                 w = getattr(fp, "weight", 1.0)
                 cl_w += w * res["cl"]
                 cd_w += w * max(res["cd"], 1e-9)

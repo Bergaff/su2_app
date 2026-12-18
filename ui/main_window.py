@@ -415,7 +415,8 @@ class AeroPlotCanvas(FigureCanvas):
         self.axes1.clear()
         self.axes2.clear()
         self.setup_plot()
-        valid_res = [r for r in results if not r.get("error", True)]
+        valid_res = [r for r in results if not r.get("error", True)
+                     and r.get("converged") is not False]
         if not valid_res:
             self.draw()
             return
@@ -5878,8 +5879,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.btn_show_flow.setEnabled(True)
         QApplication.alert(self)
         self._autosave()
-        n_ok = sum(1 for r in self.all_results if not r.get("error"))
-        n_fail = len(self.all_results) - n_ok
+        n_fail = sum(bool(r.get("error")) for r in self.all_results)
+        n_check = sum(not r.get("error") and r.get("converged") is False
+                      for r in self.all_results)
+        n_ok = len(self.all_results) - n_fail - n_check
+        summary = f"{n_ok} успешно, {n_check} без подтверждения сходимости, {n_fail} с ошибкой"
         # Длительность всей сессии — от start_calculation до finished_all.
         # Полезно и при успехе, и при ошибке: видно, сколько реально шёл расчёт.
         elapsed = None
@@ -5889,9 +5893,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 elapsed = time.time() - float(start_t)
         except Exception:
             elapsed = None
-        if n_ok > 0:
-            self.lbl_su2_status.setText(
-                f"Готово: Расчёт завершён: {n_ok} успешно, {n_fail} с ошибкой")
+        if n_check:
+            self.lbl_su2_status.setText(summary)
+            self.lbl_su2_status.setStyleSheet("color: #ac7610; font-weight: bold;")
+        elif n_ok > 0:
+            self.lbl_su2_status.setText(f"Готово: Расчёт завершён: {n_ok} успешно, {n_fail} с ошибкой")
             self.lbl_su2_status.setStyleSheet("color: #2E6B45; font-weight: bold;")
         else:
             self.lbl_su2_status.setText("Ошибка: Расчёт завершился безуспешно")
@@ -5902,7 +5908,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 f"(≈ {elapsed:.1f} с)"
             )
         self.log_text.append(
-            f"Сессия завершена: {n_ok} успешных, {n_fail} с ошибкой.")
+            f"Сессия завершена: {summary}.")
 
     def _check_pending_session(self):
         tmp_session = CalculationSession(WORK_DIR_BASE)
@@ -5972,22 +5978,28 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         k = cl / cd if cd > 0 else 0
         is_err = res.get('error', True)
         status_text = "OK" if not is_err else res.get("error_msg", "Ошибка расчета")
-        if res.get("edited") and not is_err:
+        pending = not is_err and res.get("converged") is False
+        if pending:
+            status_text = tr("Проверить")
+        elif res.get("edited") and not is_err:
             status_text = "Вручную"
         values = [str(res.get('aoa', 0)), f"{cl:.4f}", f"{cd:.5f}",
-                  f"{cm:.4f}", f"{k:.2f}", status_text]
+                  f"{cm:.4f}", f"{k:.2f}" if cd > 0 else "—", status_text]
         for i, v in enumerate(values):
             item = QTableWidgetItem(v)
             if i < 4:
                 item.setData(Qt.UserRole, (v, res.get(("aoa", "cl", "cd", "cm")[i])))
-            if i >= 4 or is_err:
+            if i >= 4 or is_err or pending:
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
             if i == 5:
                 item.setData(Qt.UserRole, not is_err and res.get("converged") is not False)
                 item.setForeground(QColor("#182a32"))
                 item.setBackground(QColor(255, 200, 200) if is_err
                                    else QColor(200, 255, 200))
-                if is_err:
+                if pending:
+                    item.setBackground(QColor("#ffe3a3"))
+                    item.setToolTip(res.get("convergence_note") or "Сходимость не подтверждена.")
+                elif is_err:
                     item.setToolTip(res.get("error_msg", ""))
             self.table.setItem(row, i, item)
         self._register_mode(res)

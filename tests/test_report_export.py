@@ -83,9 +83,11 @@ class ExportTests(unittest.TestCase):
         for i in range(3):
             w.add_result(dict(aoa=i, cl=0.123456 + i, cd=0.001, error=False))
         self.assertEqual(w.table.item(0, 4).text(), "123.46")
-        with patch.object(QMessageBox, "warning"):
+        with patch("ui.workspace.report_error"):
             w.add_result(dict(aoa=4, cl=4, cd=0.1, error=True))
         w.add_result(dict(aoa=5, cl=5, cd=0.1, error=False, converged=False))
+        self.assertNotEqual(w.table.item(4, 5).text(), "OK")
+        self.assertIn("Сходимость", w.table.item(4, 5).toolTip())
         self.assertEqual(w._polar_chars()["n_points"], 3)
         w.table.item(1, 1).setText("0.333")
         w.sp_w["template"].setCurrentText("полный")

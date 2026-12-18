@@ -41,6 +41,60 @@ class Tests(unittest.TestCase):
             self.assertEqual(Iterations(100, 1).read(row, header)["cl"], .6)
             self.assertFalse(list(history.rows()))
 
+    def test_wing_low_residual_plateau(self):
+        # User trace, 60 m/s, 99 m and AoA 3°. Rows 1320 and after 1340
+        # are synthetic so we exercise both recovery and the iteration limit.
+        from unittest.mock import Mock
+        from solver.workers import stall_verdict
+        samples = [
+            (340, -7.557, .351480, .008307),
+            (1220, -7.266387, .351480, .008307),
+            (1240, -5.979466, .351474, .008306),
+            (1260, -5.427747, .351485, .008308),
+            (1280, -7.004396, .351495, .008309),
+            (1300, -6.955719, .351491, .008308),
+            (1320, -5.4, .35149, .008308),
+            (1340, -7.096, .35149, .008308),
+            (1360, -3.1, .35149, .008308),
+            (1380, -5.42, .35149, .008308)]
+        for target in (-7, -10):
+            for it, rms, _, _ in samples[1:]:
+                if rms <= -4:
+                    self.assertIsNone(stall_verdict(it, rms, -7.557, 340,
+                                                    conv_minval=target)[2])
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                config.data, su2_exe=sys.executable, parallel="serial"):
+            Path(folder, "mesh.su2").touch()
+            Path(folder, "config.cfg").write_text(
+                "SOLVER= INC_EULER\nINNER_ITER= 6000\nCONV_RESIDUAL_MINVAL= -10\n")
+            def replay(rows):
+                proc = Mock()
+                proc.wait.return_value = 0
+                lines = [("", "| Inner_Iter|Time(sec)|Time(sec)|rms[P]|rms[U]|CL|CD|")]
+                lines.extend(("", f"|{it}|0.1|0.2|{r}|-6|{cl}|{cd}|")
+                             for it, r, cl, cd in rows)
+                Path(folder, "history.csv").write_text("Inner_Iter,rms[P],CL,CD\n" +
+                    "".join(f"{it},{r},{cl},{cd}\n" for it, r, cl, cd in rows))
+                log = []
+                with patch("solver.workers.subprocess.Popen", return_value=proc), \
+                     patch("solver.workers.output_lines", return_value=lines):
+                    result = SU2Worker(folder, log_cb=log.append).run(3)
+                return proc, result, log
+
+            proc, result, log = replay(samples + [(5999,-7.2,.35149,.008308)])
+            proc.terminate.assert_not_called()
+            self.assertFalse(result["error"])
+            self.assertFalse(result["converged"])
+            self.assertEqual(result["cl"], .35149)
+            self.assertEqual(sum("Низкая невязка" in s for s in log), 1)
+            proc, result, _ = replay(samples + [(5999,-10.1,.35149,.008308)])
+            proc.terminate.assert_not_called()
+            self.assertTrue(result.get("converged", True))
+            proc, result, _ = replay(samples + [(it,-1,.3,.01) for it in range(1400,1540,20)])
+            proc.terminate.assert_called_once()
+            self.assertTrue(result["error"])
+            self.assertIn("CONV_RESIDUAL_MINVAL = -10", result["error_msg"])
+
     def test_modes_and_next_point(self):
         worker = SU2Worker(".", 4)
         with patch.dict(config.data, parallel="omp"):
