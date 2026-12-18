@@ -58,6 +58,7 @@ class ModelTools:
 
     def transform_controls(self, layout):
         group = QGroupBox('Перемещение и поворот')
+        self.transform_group = group
         grid = QGridLayout(group)
         self.move_step = number(.01, ' м', .0001)
         self.angle_step = number(5, ' °', .0001, 180)
@@ -205,9 +206,18 @@ class ModelTools:
             return
         for i, body in enumerate(self.bodies):
             if body.get('actor') is not None and picker.GetActor() == body['actor']:
-                self.tree.setCurrentItem(self.item_components)
-                self.bodies_table.selectRow(i)
-                self.select_and_highlight_body(i)
+                if i < len(self.part_nodes):
+                    self.item_components.setExpanded(True)
+                    if self.tree.currentItem() is self.part_nodes[i]:
+                        from ui.studio import select_part
+                        select_part(self, i)
+                    else:
+                        self.tree.setCurrentItem(self.part_nodes[i])
+                    self.tree.scrollToItem(self.part_nodes[i])
+                else:
+                    self.tree.setCurrentItem(self.item_components)
+                    self.bodies_table.selectRow(i)
+                    self.select_and_highlight_body(i)
                 break
 
     def dropped_paths(self,event):

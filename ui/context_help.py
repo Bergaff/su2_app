@@ -99,6 +99,8 @@ class HelpKeys(QObject):
         if not topic:
             topic = next((v for k, v in TOPICS.items()
                           if w.tree.currentItem() is getattr(w, "item_"+k, None)), "contents")
+            if w.tree.currentItem() in getattr(w, "part_nodes", []):
+                topic = "geometry"
             if w.st_w["btn_vn"].hasFocus():
                 topic = "vn"
             elif w.input_speed.hasFocus() or w.input_alt.hasFocus() or w.input_aoa.hasFocus():

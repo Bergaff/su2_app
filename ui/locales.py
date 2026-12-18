@@ -1,5 +1,14 @@
 """English display strings keyed by Russian source text."""
 EN = {
+  "Рёбра модели": "Model edges",
+  "Показать, как пройти от модели до расчёта за 5 шагов?": "Take a five-step tour from model to simulation?",
+  "Нет, спасибо": "No thanks",
+  "Начать обзор": "Start tour",
+  "Показать или скрыть настройки": "Show or hide settings",
+  "Поиск команд…": "Find commands…",
+  "Показать все детали": "Show all parts",
+  "Скрытие в сцене не меняет расчёт": "Hiding a part does not change the simulation",
+  "Тёмная тема": "Dark theme",
   "Для запуска сначала постройте и проверьте сетку.": "Build and validate the mesh before starting a run.",
   "Фюзеляж не найден.": "Fuselage not found.",
   "Ядер вручную:": "Manual cores:",
@@ -192,7 +201,7 @@ EN = {
   "ГБ": "GB",
   "ГО (стабилизатор)": "Horizontal stabilizer",
   "ГПа": "GPa",
-  "Габарит модели": "Model dimensions",
+  "Габарит модели сейчас": "Current dimensions",
   "Генерация расчетной сетки...": "The generation of the calculation grid ...",
   "Генерация сетки вариантов (DOE)": "Generation of the grid of options (DOE)",
   "Геометрическая крутка концевого сечения относительно корневого, градусы.": "Geometrical twist of the end section relative to the root, degrees.",

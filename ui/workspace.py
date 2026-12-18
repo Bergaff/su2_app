@@ -1,5 +1,6 @@
 """Small-screen workspace, touchpad navigation and guided first run."""
 import math
+from ui import studio
 from PyQt5.QtCore import Qt, QEvent, QObject, QTimer, QRect, QPoint, QSettings
 from PyQt5.QtGui import QPainter, QColor, QRegion, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout,
@@ -150,11 +151,12 @@ class Tour(QWidget):
             (w.item_mesh,w.ribbon_btn_mesh,'Выберите форму области и качество. Постройте сетку и дождитесь проверки её границ.'),
             (w.item_solver,w.ribbon_btn_run,'Укажите SU2_CFD, проверьте лицензию и запустите расчёт. Рядом находятся пауза и остановка.'),
             (w.item_results,w.bottom_tabs,'Смотрите прогресс и результаты на вкладках. Чтобы снова увидеть всю модель, нажмите F.')]
-        self.start_item = w.tree.currentItem()
+        self.panel_hidden = w.settings_container.isHidden()
+        self.start_item = w.tree.currentItem() or w.item_rules
         self.start_scroll = w._settings_scroll.verticalScrollBar().value()
         self.card = QFrame(self)
         self.card.setObjectName('tour')
-        self.card.setStyleSheet('#tour {background:white;border:1px solid #477995;border-radius:9px;}')
+        self.card.setStyleSheet('#tour {background:white;border:1px solid #477995;border-radius:9px;} #tour QLabel {color:#193e51;}')
         layout=QVBoxLayout(self.card)
         self.title=QLabel()
         self.title.setStyleSheet('font-weight:bold;font-size:14px;color:#0f5269')
@@ -218,14 +220,16 @@ class Tour(QWidget):
             self.step(self.index-1)
 
     def closeEvent(self,e):
-        self.w.tree.setCurrentItem(self.start_item)
+        self.w.tree.setCurrentItem(self.start_item if self.start_item.treeWidget() else self.w.item_components)
         self.w._settings_scroll.verticalScrollBar().setValue(self.start_scroll)
+        if self.panel_hidden:
+            studio.inspector(self.w, False)
         self.w.tour=None
         super().closeEvent(e)
 
 
 def fit_model(w):
-    meshes=[b['mesh'].bounds for b in w.bodies if b.get('visible',True)]
+    meshes=[b['mesh'].bounds for b in w.bodies if b.get('visible',True) and not b.get('scene_hidden')]
     if not meshes:
         w.plotter.reset_camera()
         return
@@ -238,12 +242,6 @@ def fit_model(w):
 def toolbar(w,layout):
     bar=QFrame()
     bar.setObjectName('commands')
-    bar.setStyleSheet('''#commands{background:#edf3f6;border:1px solid #cedce4;border-radius:5px}
-        QToolButton{padding:6px;border-radius:4px;color:#193e51;font-size:12px}
-        QToolButton:hover,QToolButton:checked{background:#d4e5ed}
-        QToolButton:disabled{color:#8796a2}
-        QToolButton::menu-indicator{width:0}
-        QToolButton#run:enabled{background:#106c74;color:white}''')
     row=QHBoxLayout(bar)
     row.setContentsMargins(5,3,5,3)
     row.setSpacing(3)
@@ -258,7 +256,7 @@ def toolbar(w,layout):
             b.setToolTip(tip)
         row.addWidget(b)
         return b
-    w.panel_button=button('☰',lambda: w.left_panel_splitter.setVisible(w.left_panel_splitter.isHidden()),tip='Показать или скрыть панель')
+    w.panel_button=button('☰',lambda:studio.toggle_inspector(w),tip='Показать или скрыть настройки')
     save=button('',w.save_project,QStyle.SP_DialogSaveButton,'Сохранить · ПКМ — сохранить как…')
     save.setContextMenuPolicy(Qt.CustomContextMenu)
     save.customContextMenuRequested.connect(lambda _:w.save_project_as())
@@ -282,13 +280,15 @@ def toolbar(w,layout):
     w.ribbon_btn_resume=button('',w.resume_calculation,QStyle.SP_MediaPlay,'Продолжить')
     w.ribbon_btn_cancel=button('',w.cancel_calculation,QStyle.SP_MediaStop,'Остановить расчёт')
     row.addStretch()
+    w.search_button=button('Ctrl+K',tip='Поиск команд…')
     w.fit_button=button('Вписать',lambda:fit_model(w),tip='Показать модель целиком (F)')
     button('?',lambda: start_tour(w),tip='Обзор интерфейса')
     layout.addWidget(bar)
 
 
 def navigate(w,node):
-    w.left_panel_splitter.show()
+    if w.settings_container.isHidden():
+        studio.inspector(w, True)
     w.tree.setCurrentItem(node)
     w.tree.scrollToItem(node)
     w._settings_scroll.verticalScrollBar().setValue(0)
@@ -296,7 +296,7 @@ def navigate(w,node):
 
 def start_tour(w):
     if getattr(w,'tour',None) is None:
-        w.left_panel_splitter.show()
+        studio.dismiss(w)
         w.tour=Tour(w)
 
 
@@ -316,7 +316,7 @@ def install(w):
     view.addAction('Сверху',lambda:w.plotter.view_xy())
     view.addAction('Сбоку',lambda:w.plotter.view_xz())
     view.addAction('Вписать всю сцену',lambda:w.plotter.reset_camera())
-    view.addAction('Показать или скрыть панель',w.panel_button.click)
+    view.addAction('Показать или скрыть настройки',w.panel_button.click)
     wheel=view.addAction('Защитить поля от прокрутки')
     wheel.setCheckable(True)
     wheel.setChecked(w.navigation.protect)
@@ -356,6 +356,7 @@ def install(w):
     for field in w.fuselage_fields:
         field.valueChanged.connect(lambda _:sync_fuselage(w))
     sync_fuselage(w)
+    studio.install(w,view)
     translate_window(w)
 
 

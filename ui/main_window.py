@@ -498,9 +498,12 @@ class _ButtonTextFitFilter(QObject):
 from ui.model_tools import ModelTools, hint
 from ui import workspace
 from ui.i18n import Combo as QComboBox, tr
+from ui import studio
 
 
 class MainWindow(ModelTools, QMainWindow, ResultsMixin):
+    model_edges = False
+
     def __init__(self):
         super().__init__()
         self.setAcceptDrops(True)
@@ -767,7 +770,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         settings_outer_lay.setContentsMargins(0, 0, 0, 0)
         settings_outer_lay.setSpacing(0)
         header_widget = QWidget()
-        header_widget.setStyleSheet("background-color: #E9EBEE; border-bottom: 1px solid #C3CBD5;")
+        header_widget.setObjectName("inspectorTitle")
         header_layout = QHBoxLayout(header_widget)
         header_layout.setContentsMargins(10, 6, 10, 6)
         self.lbl_settings_header = QLabel("AeroOpt")
@@ -3062,6 +3065,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if not selected_items:
             return
         item = selected_items[0]
+        if item.parent() is self.item_components:
+            studio.select_part(self, self.item_components.indexOfChild(item))
+            return
+        if self.settings_container.isHidden() and hasattr(self, "inspector_sizes"):
+            studio.inspector(self, True)
         if item != self.item_components:
             self.hide_gizmo()
 
@@ -3109,6 +3117,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             if item == node:
                 self.settings_stack.setCurrentWidget(page)
                 self.lbl_settings_header.setText(item.text(0))
+                self.lbl_settings_header.setToolTip("")
                 return
 
     # =============================================================
@@ -3365,7 +3374,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     role = item.get("role", "other")
                     color = ROLE_COLORS.get(role, (0.5, 0.5, 0.5))
                     actor = self.plotter.add_mesh(mesh, color=color, opacity=0.8,
-                                                  show_edges=True)
+                                                  show_edges=self.model_edges)
                     self.bodies.append({
                         "id": self.next_body_id, "name": item["name"],
                         "generated_fuselage":item.get("generated_fuselage",False),
@@ -3780,7 +3789,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.lbl_model_units.setText("Геометрия не загружена.")
             return
         self.lbl_model_units.setText(
-            f"{tr('Габарит модели')}: {bb} {tr('м')}")
+            f"{tr('Габарит модели сейчас')}: {bb} {tr('м')}")
 
     def apply_model_units(self):
         """Пересчитывает загруженную геометрию под выбранные единицы.
@@ -4067,7 +4076,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             mesh = pv.read(path).triangulate().clean(tolerance=1e-6)
             color = ROLE_COLORS.get(role, ROLE_COLORS["other"])
             actor = self.plotter.add_mesh(mesh, color=color, opacity=0.8,
-                                          show_edges=True)
+                                          show_edges=self.model_edges)
             self.bodies.append({
                 "id": self.next_body_id, "name": os.path.basename(source_path),
                 "path": path, "role": role, "visible": True, "color": color,
@@ -4264,6 +4273,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.bodies_table.setCellWidget(row, 1, combo)
         # update_model_builder_bodies — теперь no-op (узла в дереве нет)
         self.update_model_builder_bodies()
+        studio.parts(self)
         # T1-визуал: пересчитать размер плоскостей симметрии по новому bbox
         if hasattr(self, "_symmetry_planes") and self._symmetry_planes:
             self._update_symmetry_3d()
@@ -4323,7 +4333,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             for b in self.bodies:
                 if b.get("actor") and b.get("visible", True):
                     try:
-                        b["actor"].SetVisibility(True)
+                        b["actor"].SetVisibility(not b.get("scene_hidden", False))
                     except Exception:
                         pass
             try:
@@ -4404,7 +4414,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             for b in self.bodies:
                 if b.get("actor") and b.get("visible", True):
                     try:
-                        b["actor"].SetVisibility(True)
+                        b["actor"].SetVisibility(not b.get("scene_hidden", False))
                     except Exception:
                         pass
 
@@ -4461,8 +4471,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             simplified.save(body["path"])
             body.pop("pose",None)
             body["actor"] = self.plotter.add_mesh(
-                simplified, color=body["color"], opacity=0.6, show_edges=True)
-            # КАМЕРУ НЕ СБРАСЫВАЕМ
+                simplified, color=body["color"], opacity=0.6, show_edges=self.model_edges)
+            if body.get("scene_hidden"):
+                body["actor"].SetVisibility(False)
             self.plotter.render()
             self.invalidate_mesh("геометрия упрощена")
         except Exception as e:
@@ -4522,7 +4533,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         mesh.save(prim_path)
         role = role_combo.currentData()
         color = ROLE_COLORS.get(role, ROLE_COLORS["other"])
-        actor = self.plotter.add_mesh(mesh, color=color, opacity=0.6, show_edges=True)
+        actor = self.plotter.add_mesh(mesh, color=color, opacity=0.6, show_edges=self.model_edges)
         self.bodies.append({
             "id": prim_id, "name": f"{shape_type}_{prim_id}", "path": prim_path,
             "role": role, "visible": True, "color": color, "mesh": mesh, "actor": actor,
@@ -4607,7 +4618,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.fuselage_signature = tuple(f.value() for f in self.fuselage_fields)
             color = ROLE_COLORS["fuselage"]
             actor = self.plotter.add_mesh(fuselage_mesh, color=color, opacity=0.8,
-                                          show_edges=True)
+                                          show_edges=self.model_edges)
             self.bodies.append({
                 "id": self.next_body_id, "name": "generated_fuselage.stl",
                 "path": path, "role": "fuselage", "visible": True, "generated_fuselage": True,
@@ -4649,7 +4660,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             wing_mesh.save(wing_path)
             color = ROLE_COLORS["wing"]
             actor = self.plotter.add_mesh(wing_mesh, color=color, opacity=0.9,
-                                          show_edges=True)
+                                          show_edges=self.model_edges)
             self.bodies.append({
                 "id": self.next_body_id, "name": "generated_wing.stl",
                 "path": wing_path, "role": "wing", "visible": True,
@@ -4671,7 +4682,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     flaps_mesh.save(flaps_path)
                     flap_color = ROLE_COLORS["flap"]
                     flap_actor = self.plotter.add_mesh(
-                        flaps_mesh, color=flap_color, opacity=0.9, show_edges=True)
+                        flaps_mesh, color=flap_color, opacity=0.9, show_edges=self.model_edges)
                     self.bodies.append({
                         "id": self.next_body_id, "name": "generated_flaps.stl",
                         "path": flaps_path, "role": "flap", "visible": True,
@@ -4691,7 +4702,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     slats_mesh.save(slats_path)
                     slat_color = ROLE_COLORS["slat"]
                     slat_actor = self.plotter.add_mesh(
-                        slats_mesh, color=slat_color, opacity=0.9, show_edges=True)
+                        slats_mesh, color=slat_color, opacity=0.9, show_edges=self.model_edges)
                     self.bodies.append({
                         "id": self.next_body_id, "name": "generated_slats.stl",
                         "path": slats_path, "role": "slat", "visible": True,
@@ -4780,7 +4791,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             path = os.path.join(WORK_DIR_BASE, "h_stabilizer.stl")
             hs_mesh.save(path)
             actor = self.plotter.add_mesh(hs_mesh, color=ROLE_COLORS["h_stab"],
-                                          opacity=0.9, show_edges=True)
+                                          opacity=0.9, show_edges=self.model_edges)
             self.bodies.append({
                 "id": self.next_body_id, "name": "h_stabilizer.stl", "path": path,
                 "role": "h_stab", "visible": True, "color": ROLE_COLORS["h_stab"],
@@ -4820,7 +4831,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             el_path = os.path.join(WORK_DIR_BASE, "elevator.stl")
             el_mesh.save(el_path)
             el_actor = self.plotter.add_mesh(el_mesh, color=ROLE_COLORS["elevator"],
-                                             opacity=0.9, show_edges=True)
+                                             opacity=0.9, show_edges=self.model_edges)
             self.bodies.append({
                 "id": self.next_body_id, "name": "elevator.stl", "path": el_path,
                 "role": "elevator", "visible": True, "color": ROLE_COLORS["elevator"],
@@ -4872,7 +4883,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             path = os.path.join(WORK_DIR_BASE, "v_stabilizer.stl")
             vk_mesh.save(path)
             actor = self.plotter.add_mesh(vk_mesh, color=ROLE_COLORS["v_stab"],
-                                          opacity=0.9, show_edges=True)
+                                          opacity=0.9, show_edges=self.model_edges)
             self.bodies.append({
                 "id": self.next_body_id, "name": "v_stabilizer.stl", "path": path,
                 "role": "v_stab", "visible": True, "color": ROLE_COLORS["v_stab"],
@@ -5000,7 +5011,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 if body.get("actor"):
                     self.plotter.remove_actor(body["actor"])
                 body["actor"] = self.plotter.add_mesh(
-                    new_mesh, color=body["color"], opacity=0.8, show_edges=True)
+                    new_mesh, color=body["color"], opacity=0.8, show_edges=self.model_edges)
+                if body.get("scene_hidden"):
+                    body["actor"].SetVisibility(False)
                 body["mesh"] = new_mesh
                 body["path"] = healed_path
                 body.pop("pose",None)
@@ -5271,7 +5284,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 for b in self.bodies:
                     if b.get("visible", True):
                         b["actor"] = self.plotter.add_mesh(
-                            b["mesh"], color=b["color"], opacity=0.6, show_edges=True)
+                            b["mesh"], color=b["color"], opacity=0.6, show_edges=self.model_edges)
+                        if b.get("scene_hidden"):
+                            b["actor"].SetVisibility(False)
                 if os.path.exists(PREVIEW_MESH):
                     try:
                         mesh_preview = pv.read(PREVIEW_MESH)
@@ -5969,6 +5984,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
             if i == 5:
                 item.setData(Qt.UserRole, not is_err and res.get("converged") is not False)
+                item.setForeground(QColor("#182a32"))
                 item.setBackground(QColor(255, 200, 200) if is_err
                                    else QColor(200, 255, 200))
                 if is_err:
@@ -6458,6 +6474,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.doe_results.setItem(
                 row, 2, QTableWidgetItem(f"{float(info.get('k_weighted', 0.0)):.2f}"))
             item = QTableWidgetItem("OK" if info.get("ok") else "отклонено")
+            item.setForeground(QColor("#182a32"))
             if info.get("ok"):
                 item.setBackground(QColor(200, 255, 200))
             else:
@@ -6817,8 +6834,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.plotter.add_axes()
         for b in self.bodies:
             if b.get("visible", True):
-                self.plotter.add_mesh(b["mesh"], color=b.get("color", (0.5, 0.5, 0.5)),
-                                      opacity=0.7, show_edges=True)
+                b["actor"] = self.plotter.add_mesh(b["mesh"], color=b.get("color", (0.5, 0.5, 0.5)),
+                                      opacity=0.7, show_edges=self.model_edges)
+                if b.get("scene_hidden"):
+                    b["actor"].SetVisibility(False)
         from postprocessing.fields import arrows, velocity_scene, flow_fields
         self.probe_mesh = None
         self.flow_range.clear()

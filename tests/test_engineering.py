@@ -133,22 +133,57 @@ class Tests(unittest.TestCase):
             w.close()
 
     def test_compact_workspace(self):
-        from ui import i18n, workspace
+        from ui import i18n, workspace, studio
+        from PyQt5.QtCore import QSettings
         from PyQt5.QtCore import Qt, QPoint, QPointF, QTimer
         from PyQt5.QtGui import QWheelEvent
         from PyQt5.QtWidgets import QPlainTextEdit
         app = QApplication.instance() or QApplication([])
         plot = Mock(interactor=QWidget())
+        prefs = QSettings(str(self.root / "interface.ini"), QSettings.IniFormat)
         with patch.object(mw, "QtInteractor", return_value=plot), \
              patch.object(mw, "_LICENSE_AVAILABLE", False), \
              patch.object(mw.MainWindow, "_check_pending_session"), \
              patch.object(mw.MainWindow, "_check_first_launch"), \
-             patch.object(i18n, "_LANGUAGE", "ru"), patch.object(i18n,"QSettings"):
+             patch.object(i18n, "_LANGUAGE", "ru"), patch.object(i18n,"QSettings"), \
+             patch.object(workspace,"QSettings",return_value=prefs):
             w=mw.MainWindow()
             w.resize(1024,690)
             w.show()
             app.processEvents()
             self.assertLessEqual(w.width(),1024)
+            self.assertTrue(w.invitation.isVisible())
+            self.assertIsNone(getattr(w, "tour", None))
+            w.decline_tour.click()
+            self.assertTrue(prefs.value("tourAnswered", type=bool))
+            self.assertFalse(w.invitation.isVisible())
+            self.assertIsNone(getattr(w, "tour", None))
+            w.panel_button.click()
+            self.assertTrue(w.tree.isVisible())
+            self.assertTrue(w.settings_container.isHidden())
+            search = studio.Commands(w)
+            search.show()
+            search.query.setText("mesh")
+            search.choose()
+            self.assertIs(w.tree.currentItem(), w.item_mesh)
+            self.assertTrue(w.settings_container.isVisible())
+            w.tree.setCurrentItem(w.item_rules)
+            w.theme_action.trigger()
+            self.assertTrue(prefs.value("darkMode",type=bool))
+            w.theme_action.trigger()
+            actor = Mock()
+            w.bodies = [dict(name="example.stl",role="wing",visible=True,actor=actor)]
+            studio.parts(w)
+            w.part_nodes[0].setCheckState(0, Qt.Unchecked)
+            actor.SetVisibility.assert_called_with(False)
+            self.assertTrue(w.bodies[0]["visible"])
+            studio.show_all(w)
+            actor.SetVisibility.assert_called_with(True)
+            w.scene_bar.edges.click()
+            actor.GetProperty().SetEdgeVisibility.assert_called_with(True)
+            w.bodies = []
+            studio.parts(w)
+            app.processEvents()
             self.assertIn("кПа",w.lbl_isa.text())
             w.input_speed.setValue(72)
             self.assertTrue(w.btn_apply_flight.isEnabled())
@@ -195,6 +230,18 @@ class Tests(unittest.TestCase):
             self.assertEqual(seen,[True])
             w.project_saved=True
             w.close()
+            second = mw.MainWindow()
+            self.assertFalse(hasattr(second, "invitation"))
+            second.project_saved = True
+            second.close()
+            prefs.remove("tourAnswered")
+            third = mw.MainWindow()
+            third.accept_tour.click()
+            self.assertIsNotNone(third.tour)
+            self.assertTrue(prefs.value("tourAnswered", type=bool))
+            third.tour.close()
+            third.project_saved = True
+            third.close()
 
     def test_project(self):
         app = QApplication.instance() or QApplication([])
