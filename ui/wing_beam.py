@@ -26,6 +26,8 @@ class WingBeam(QDialog):
         layout.addLayout(left)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
+        from ui.guide_buttons import dialog_help
+        dialog_help(self, tabs=self.tabs)
         self.graph = FigureCanvasQTAgg(Figure(figsize=(6, 6), tight_layout=True))
         self.summary = QTextEdit()
         self.summary.setReadOnly(True)

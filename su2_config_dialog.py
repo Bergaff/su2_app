@@ -499,6 +499,36 @@ class Su2ConfigDialog(QDialog):
         self._build_ui()
         self._load_into_widgets()
 
+    def _group_help(self, box, name):
+        # This editor can also run standalone with PySide2.
+        button = QPushButton("i", box)
+        button.setAutoDefault(False)
+        button.setFixedSize(18, 18)
+        button.move(2, 0)
+        button.setAccessibleName("Справка · " + name)
+        button.setToolTip(button.accessibleName())
+        button.setStyleSheet("QPushButton {border-radius:9px; padding:0; color:white; background:#10736b; font:bold 13px Georgia}")
+        box.setStyleSheet("QGroupBox {margin-top:20px} QGroupBox::title {subcontrol-origin:margin; left:22px}")
+
+        def show():
+            notes = [f"{label} ({key})\n{tip}" for group, key, label, _, _, _, tip in PARAMS if group == name]
+            if not notes:
+                notes = ["Выберите эталонный кейс SU2 и совместимую сетку. Перед запуском сверьте размерность, имена маркеров и опорные величины с исходным примером."]
+            help_window = QDialog(self)
+            help_window.setWindowTitle(name)
+            help_window.resize(510, 430)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            content = QLabel("\n\n".join(notes))
+            content.setTextFormat(Qt.PlainText)
+            content.setWordWrap(True)
+            content.setAlignment(Qt.AlignTop)
+            scroll.setWidget(content)
+            QVBoxLayout(help_window).addWidget(scroll)
+            help_window.exec_()
+
+        button.clicked.connect(show)
+
     # ---- построение интерфейса ----
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -521,6 +551,7 @@ class Su2ConfigDialog(QDialog):
         for group, key, label, kind, options, limits, tip in PARAMS:
             if group not in groups:
                 box = QGroupBox(group)
+                self._group_help(box, group)
                 form = QFormLayout(box)
                 form.setLabelAlignment(Qt.AlignRight)
                 groups[group] = (box, form)
@@ -856,6 +887,7 @@ class Su2ConfigDialog(QDialog):
         3D-сеток и диагностике «неправдоподобных значений».
         """
         box = QGroupBox("Официальные кейсы SU2 (эталонные конфиги)")
+        self._group_help(box, box.title())
         lay = QVBoxLayout(box)
 
         if official_cases is None:

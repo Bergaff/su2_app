@@ -380,7 +380,7 @@ def theme(w, dark):
             background:{selected}; color:{ink}}}
         QTreeWidget::item {{padding:4px 1px; border-radius:3px}}
         QTreeWidget::item:selected {{background:{selected};color:{accent}}}
-        QGroupBox::title {{color:{accent}}}
+        QGroupBox::title {{color:{accent}; left:20px}}
         QLabel, QCheckBox, QRadioButton {{color:{ink}}}
         QHeaderView::section, QTabBar::tab, QWidget#inspectorTitle {{background:{soft};color:{ink};border:1px solid {edge}}}
         QTabBar::tab:selected {{color:{accent}; background:{card};border-top:2px solid {accent}}}

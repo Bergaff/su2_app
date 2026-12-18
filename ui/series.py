@@ -40,6 +40,8 @@ class Series(QDialog):
             form.addRow(title, edit)
         bar = QHBoxLayout()
         box.addLayout(bar)
+        from ui.guide_buttons import dialog_help
+        dialog_help(self, layout=bar)
         for title, fn in (("Сформировать", self.generate), ("Уточнить Cl max", self.refine),
                           ("Подобрать α по Cl", self.target), ("Импорт CSV / XLSX", self.load)):
             btn = QPushButton(title)

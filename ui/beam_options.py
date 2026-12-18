@@ -19,6 +19,8 @@ class Options(QWidget):
         self.fields = {}
         taper = QGroupBox("Геометрия   /   линейное изменение от корня")
         layout.addWidget(taper)
+        from ui.guide_buttons import dialog_help
+        dialog_help(beam, group=taper, section='Переменное сечение и паспорт материала')
         grid = QGridLayout(taper)
         self.vary = QCheckBox("Задать размеры у законцовки, мм")
         self.fields["vary"] = self.vary
@@ -42,6 +44,7 @@ class Options(QWidget):
 
         box = QGroupBox("Композит   /   IM7-8552 по NASA CompDam или свои данные")
         layout.addWidget(box)
+        dialog_help(beam, group=box, section='Как проверить пакет слоёв')
         grid = QGridLayout(box)
         self.clt = self.fields["clt"] = QCheckBox("Считать пакеты вместо материала слева")
         grid.addWidget(self.clt, 0, 0, 1, 5)
@@ -63,6 +66,7 @@ class Options(QWidget):
         grid.addWidget(QLabel("0° вдоль размаха. Толщина слоя = (t или d) / число слоёв. Углы через пробел."), 7, 0, 1, 5)
         box = QGroupBox("SU2   /   выделение крыла в файле самолёта")
         layout.addWidget(box)
+        dialog_help(beam, group=box, section='Как перенести давление')
         form = QFormLayout(box)
         self.select = self.fields["select"] = QComboBox()
         self.select.addItems(["Отдельное крыло", "Связное тело по размаху",

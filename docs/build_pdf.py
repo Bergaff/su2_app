@@ -32,6 +32,7 @@ a{color:#006675;text-decoration:none}
 code,pre{font:9pt/1.38 Consolas,monospace;background:#eff4f7;white-space:pre-wrap}
 pre{padding:3mm}
 table{width:100%;border-collapse:collapse;font-size:9.4pt;margin:3mm 0}
+h3:has(#guide-list) + p + table th:first-child{width:27%}
 th,td{border:1px solid #cdd9e0;padding:1.6mm;text-align:left;vertical-align:top}
 th{background:#e2eef0;color:#164b58}
 tr,figure{break-inside:avoid}

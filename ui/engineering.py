@@ -63,6 +63,8 @@ class Engineering(QDialog):
         outer = QVBoxLayout(self)
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs)
+        from ui.guide_buttons import dialog_help
+        dialog_help(self, tabs=self.tabs)
         plots = self.page("Сравнение")
         controls = QHBoxLayout()
         plots.addLayout(controls)

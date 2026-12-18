@@ -969,7 +969,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         wizard_group = QGroupBox("Помощник импорта (Import Wizard)")
         wiz_lay = QVBoxLayout(wizard_group)
         # Сокращённый текст + кнопка «? Помощь» с подробной подсказкой
-        wiz_short = hint("Загрузите геометрию, задайте роль компонента и откройте «Сетка». STL или CAD можно перетащить в окно.")
+        wiz_short = self.wizard_hint = hint("Загрузите геометрию, задайте роль компонента и откройте «Сетка». STL или CAD можно перетащить в окно.")
         wiz_short.setStyleSheet("font-size: 10px; color: #2c4257;")
         wiz_lay.addWidget(wiz_short)
         btn_wiz_help = QPushButton("Помощь")
@@ -1364,6 +1364,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             btn.setToolTip(f"Добавить плоскость {plane.upper()} (через начало координат)")
             btn.clicked.connect(lambda checked=False, p=plane: self._add_symmetry_plane(p))
             btn.setMinimumWidth(75)
+            if plane == "xz":
+                self.symmetry_xz = btn
             sym_btns.addWidget(btn)
         sym_btns.addStretch()
         sym_lay.addLayout(sym_btns)
@@ -1809,6 +1811,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             button.clicked.connect(action)
             if action == self._plot_chord:
                 self.chord_button = button
+            elif action == self._compare_flow:
+                self.compare_button = button
+            elif action == self._flow_series:
+                self.series_button = button
             v_lay.addRow(button)
         self.field_mode.currentIndexChanged.connect(self.render_flow_scene)
         self.field_axis.currentIndexChanged.connect(self.render_flow_scene)

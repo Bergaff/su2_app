@@ -145,14 +145,16 @@ class Navigation(QObject):
 
 
 class Tour(QWidget):
-    def __init__(self,w):
+    def __init__(self,w,route=0,step=0):
         super().__init__(w)
         self.w = w
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setFocusPolicy(Qt.StrongFocus)
-        from ui.guides import routes
-        self.routes = routes(w)
-        self.steps = self.routes[0][1]
+        from ui.guides import catalog, CATEGORIES
+        items = catalog(w)
+        self.groups = [group for group, _, _ in items]
+        self.routes = [(title, steps) for _, title, steps in items]
+        self.steps = self.routes[route][1]
         self.panel_hidden = w.settings_container.isHidden()
         self.start_item = w.tree.currentItem() or w.item_rules
         self.start_scroll = w._settings_scroll.verticalScrollBar().value()
@@ -160,11 +162,20 @@ class Tour(QWidget):
         self.card.setObjectName('tour')
         self.card.setStyleSheet('#tour {background:white;border:1px solid #477995;border-radius:9px;} #tour QLabel {color:#193e51;}')
         layout=QVBoxLayout(self.card)
+        self.category = QComboBox()
+        self.category.addItem(studio.text('Все направления', 'All categories'), None)
+        for key, names in CATEGORIES.items():
+            self.category.addItem(studio.text(*names), key)
+        self.category.setAccessibleName(self.category.currentText())
+        layout.addWidget(self.category)
         self.route = QComboBox()
-        self.route.addItems([title for title, _ in self.routes])
+        for i, (title, _) in enumerate(self.routes):
+            self.route.addItem(title, i)
         self.route.setAccessibleName(tr('Пошаговые инструкции'))
         self.route.setMaxVisibleItems(15)
+        self.route.setCurrentIndex(route)
         self.route.currentIndexChanged.connect(self.choose)
+        self.category.currentIndexChanged.connect(self.filter_routes)
         layout.addWidget(self.route)
         self.title=QLabel()
         self.title.setStyleSheet('font-weight:bold;font-size:14px;color:#0f5269')
@@ -186,13 +197,27 @@ class Tour(QWidget):
             row.addWidget(btn)
         layout.addLayout(row)
         self.setGeometry(w.rect())
-        self.step(0)
+        w.tour = self  # Suppress field loading during the first navigation, too.
+        self.step(step)
         self.show()
         self.raise_()
         self.setFocus()
 
-    def choose(self, index):
-        self.steps = self.routes[index][1]
+    def filter_routes(self):
+        key = self.category.currentData()
+        current = self.route.currentData()
+        self.route.blockSignals(True)
+        self.route.clear()
+        for i, category in enumerate(self.groups):
+            if not key or category == key:
+                self.route.addItem(self.routes[i][0], i)
+        self.route.setCurrentIndex(max(0, self.route.findData(current)))
+        self.route.blockSignals(False)
+        if self.route.currentData() != current:
+            self.choose()
+
+    def choose(self):
+        self.steps = self.routes[self.route.currentData()][1]
         self.step(0)
 
     def step(self,i):
@@ -348,13 +373,17 @@ def navigate(w,node):
     w._settings_scroll.verticalScrollBar().setValue(0)
 
 
-def start_tour(w, route=0, target=None):
-    if getattr(w,'tour',None) is None:
-        studio.dismiss(w)
-        w.tour=Tour(w)
+def start_tour(w, route=0, target=None, step=0):
     if target is not None:
-        route = next(i for i, (_, steps) in enumerate(w.tour.routes) if steps[0][1] is target)
-    w.tour.route.setCurrentIndex(route)
+        from ui.guides import catalog
+        route = next(i for i, (_, _, steps) in enumerate(catalog(w)) if steps[0][1] is target)
+    if getattr(w, 'tour', None) is None:
+        studio.dismiss(w)
+        w.tour = Tour(w, route, step)
+    else:
+        w.tour.category.setCurrentIndex(0)
+        w.tour.route.setCurrentIndex(route)
+        w.tour.step(step)
 
 
 def install(w):
@@ -418,6 +447,8 @@ def install(w):
         field.valueChanged.connect(lambda _:sync_fuselage(w))
     sync_fuselage(w)
     studio.install(w,view)
+    from ui import guide_buttons
+    guide_buttons.install(w)
     translate_window(w)
 
 

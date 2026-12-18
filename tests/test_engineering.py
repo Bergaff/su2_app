@@ -149,6 +149,42 @@ class Tests(unittest.TestCase):
             w.show()
             app.processEvents()
             self.assertIs(w.menuBar().cornerWidget(), w.save_button)
+            from PyQt5.QtCore import Qt
+            from ui.guides import CATEGORIES, catalog
+            from ui.guide_buttons import populate
+            from PyQt5.QtWidgets import QMenu, QGroupBox, QToolButton
+            items = catalog(w)
+            self.assertEqual(len(items), 55)
+            self.assertEqual(len({title for _, title, _ in items}), len(items))
+            self.assertEqual(set(CATEGORIES), {key for key, _, _ in items})
+            menu = QMenu()
+            populate(menu, w)
+            self.assertEqual(len(menu.actions()), len(CATEGORIES))
+            self.assertEqual(sum(len(a.menu().actions()) for a in menu.actions()), len(items))
+            groups = w.settings_stack.findChildren(QGroupBox)
+            self.assertTrue(groups)
+            for group in groups:
+                button = group.findChild(QToolButton, 'guideInfo', Qt.FindDirectChildrenOnly)
+                self.assertIsNotNone(button, group.title())
+                button.menu().aboutToShow.emit()
+                choices = button.menu().actions()
+                self.assertTrue(choices, group.title())
+                self.assertIsNone(choices[0].menu(), group.title())
+            mesh_help = w.combo_mesh_quality.parentWidget().findChild(QToolButton, 'guideInfo')
+            self.assertTrue(any('Gmsh' in a.text() for a in mesh_help.menu().actions()))
+            self.assertFalse(any('Закрылки' in a.text() for a in mesh_help.menu().actions()))
+            w.tree.setCurrentItem(w.item_wing)
+            w.section_help.menu().aboutToShow.emit()
+            next(a for a in w.section_help.menu().actions() if 'NACA' in a.text()).trigger()
+            self.assertIs(w.tour.target, w.w_naca)
+            for i, key in enumerate(CATEGORIES, 1):
+                w.tour.category.setCurrentIndex(i)
+                self.assertEqual(w.tour.route.count(), sum(row[0] == key for row in items))
+                for j in range(w.tour.route.count()):
+                    w.tour.route.setCurrentIndex(j)
+                    self.assertEqual(w.tour.groups[w.tour.route.currentData()], key)
+            w.tour.close()
+            w.tree.setCurrentItem(w.item_components)
             workspace.start_tour(w)
             for i, (title, steps) in enumerate(w.tour.routes):
                 w.tour.route.setCurrentIndex(i)
@@ -160,7 +196,7 @@ class Tests(unittest.TestCase):
             w.tour.close()
             self.assertIs(w.tree.currentItem(), w.item_components)
             from ui.guides import extra_routes
-            for title, steps in extra_routes(w):
+            for _, title, steps in extra_routes(w):
                 workspace.start_tour(w, target=steps[0][1])
                 self.assertEqual(w.tour.route.currentText(), title)
                 w.tour.close()

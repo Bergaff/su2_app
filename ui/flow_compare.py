@@ -51,6 +51,8 @@ class Compare(QDialog):
         for widget in (self.field, self.delta, self.frame, self.play, self.export):
             controls.addWidget(widget)
         self.caption = QLabel()
+        from ui.guide_buttons import dialog_help
+        dialog_help(self, layout=controls, section='Сравнение двух поверхностей и запись серии')
         self.caption.setWordWrap(True)
         layout.addWidget(self.caption)
         self.view = QtInteractor(self, shape=(1, 2))
