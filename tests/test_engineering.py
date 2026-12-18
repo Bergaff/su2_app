@@ -159,6 +159,27 @@ class Tests(unittest.TestCase):
                     self.assertTrue(w.rect().contains(w.tour.card.geometry()), (title, j))
             w.tour.close()
             self.assertIs(w.tree.currentItem(), w.item_components)
+            from ui.guides import extra_routes
+            for title, steps in extra_routes(w):
+                workspace.start_tour(w, target=steps[0][1])
+                self.assertEqual(w.tour.route.currentText(), title)
+                w.tour.close()
+                app.processEvents()
+            w.tree.setCurrentItem(w.item_flaps_slats)
+            for button, target in [(w.flap_help, w.flap_enabled), (w.slat_help, w.slat_enabled)]:
+                button.click()
+                self.assertIs(w.tour.target, target)
+                self.assertFalse(target.isChecked())
+                w.tour.step(next(i for i, step in enumerate(w.tour.steps) if step[1] is w.btn_gen_wing))
+                w.tour.open_step.click()
+                app.processEvents()
+                self.assertIsNone(w.tour)
+                self.assertIs(w.tree.currentItem(), w.item_wing)
+                self.assertFalse(w.bodies)
+                w.tree.setCurrentItem(w.item_flaps_slats)
+                target.click()
+            self.assertTrue(w.flap_slide.isEnabled() and w.slat_slide.isEnabled())
+            self.assertFalse(w.slat_chord_ratio.isEnabled() or w.flap_hinge_depth.isEnabled())
             w.session = CalculationSession(str(self.root))
             w.session.results = self.rows
             for i in range(len(self.rows)):

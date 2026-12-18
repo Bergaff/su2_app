@@ -3,6 +3,10 @@ from ui.studio import text
 
 
 def routes(w):
+    return basic_routes(w) + extra_routes(w)
+
+
+def basic_routes(w):
     def step(page, control, ru, en):
         return getattr(w, 'item_'+page), control, text(ru, en)
 
@@ -110,4 +114,95 @@ def routes(w):
                  'Export the polar to CSV or save HTML/TXT. Use the analysis window for PDF, Word and Excel.'),
             step('results', w.save_button, 'Сохраните проект дискетой. Правый щелчок создаёт отдельную копию через «Сохранить как». Для переноса используйте архив ZIP в меню «Файл».',
                  'Save with the disk icon. Right-click for Save As. Use the ZIP archive in File to transfer a project.')])
+    ]
+
+
+def extra_routes(w):
+    """Short task guides. The first target also identifies the in-panel shortcut."""
+    def step(page, control, ru, en):
+        return getattr(w, 'item_'+page), control, text(ru, en)
+
+    def device(control, ru, en):
+        return step('flaps_slats', control, ru, en)
+
+    generate = step('wing', w.btn_gen_wing,
+        'Сохраните копию проекта. Генератор заменит детали с ролями крыла, закрылков и предкрылков. После настройки нажмите «Сгенерировать крыло».',
+        'Save a project copy. Generation replaces parts assigned wing, flap and slat roles. Click Generate wing after setup.')
+    check = step('mesh', w.combo_mesh_quality,
+        'Осмотрите стыки сбоку и сверху. При пересечениях исправьте геометрию. Перестройте сетку и убедитесь, что тонкие детали и зазоры сохранились.',
+        'Inspect joints from the side and above. Correct intersections. Remesh and check that thin parts and gaps are resolved.')
+    return [
+        (text('Закрылки · задняя кромка', 'Flaps · trailing edge'), [
+            device(w.flap_enabled, 'Закрылок меняет форму задней части крыла. Включите его для параметрического крыла. Для сравнения сначала сохраните вариант без механизации.',
+                   'Flaps change the aft part of the wing. Save a clean reference first, then enable flaps for the parametric wing.'),
+            device(w.flap_deflection, 'Попробуйте 15° вниз. Меняйте по одному параметру. Сравнивайте CL и CD при одинаковых скорости и угле атаки.',
+                   'Try 15° down. Vary one parameter at a time. Compare CL and CD at the same speed and angle of attack.'),
+            device(w.flap_span_ratio, 'Панель начинается на 5% полуразмаха. При 0,50 и размахе 10 м она идёт от 0,25 до 2,50 м от оси на каждой стороне.',
+                   'The panel starts at 5% of semispan. With 0.50 and a 10 m span it runs from 0.25 to 2.50 m from the axis on each side.'),
+            device(w.flap_chord_ratio, 'Здесь 0,25 задаёт положение шарнира на 75% корневой хорды. Хорда самой панели фиксирована на 30%. Глубину оси генератор не учитывает.',
+                   'Here 0.25 places the hinge at 75% of root chord. Panel chord is fixed at 30%. Hinge depth is ignored.'),
+            device(w.flap_slide, 'Выдвижение сдвигает панель назад. При корневой хорде 1,5 м значение 0,06 даёт 9 см. Проверьте, что панель не пересекает крыло.',
+                   'Extension moves the panel aft. At 1.5 m root chord, 0.06 gives 9 cm. Check that the panel clears the wing.'),
+            generate, check]),
+        (text('Предкрылки · передняя кромка', 'Slats · leading edge'), [
+            device(w.slat_enabled, 'Предкрылок устанавливают у передней кромки для работы на больших углах атаки. Для отдельной проверки выключите закрылки.',
+                   'Slats sit near the leading edge for high-angle operation. Disable flaps to isolate their effect.'),
+            device(w.slat_deflection, 'Начните с 10°. Угол поворачивает отдельную панель. Паз в основном профиле автоматически не вырезается.',
+                   'Start at 10°. This rotates a separate panel. The generator does not cut a recess in the wing.'),
+            device(w.slat_span_ratio, 'Начало панели фиксировано на 10% полуразмаха. При размахе 10 м и значении 0,80 панель занимает участок от 0,5 до 4 м от оси.',
+                   'The panel starts at 10% of semispan. With 10 m span and 0.80, it extends from 0.5 to 4 m from the axis.'),
+            device(w.slat_slide, 'Выдвижение вперёд 0,04 при корневой хорде 1,5 м даёт 6 см. Хорда панели фиксирована на 18% корневой хорды.',
+                   'Forward travel of 0.04 at 1.5 m root chord gives 6 cm. Panel chord is fixed at 18% of root chord.'),
+            generate, check]),
+        (text('Излом крыла', 'Wing kink'), [
+            step('wing', w.chk_kink, 'Включите излом для двух участков с разной стреловидностью. Внутренний угол задаётся у корня.',
+                 'Enable a kink for two sweep angles. Set the inboard sweep at the root.'),
+            step('wing', w.w_kink_pos, 'При полном размахе 10 м значение 0,40 ставит стык в 2 м от оси. Задайте хорду стыка в метрах.',
+                 'At 10 m full span, 0.40 puts the joint 2 m from the axis. Enter its chord in metres.'),
+            step('wing', w.w_sweep_outer, 'Задайте наружную стреловидность. После генерации откройте вид XY и проверьте обе консоли.', 'Set outboard sweep. After generation check both halves in XY view.'), generate]),
+        (text('Область и автоподбор крыла', 'Wing box and automatic sizing'), [
+            step('wing', w.btn_auto_wing, 'Создайте фюзеляж или назначьте детали эту роль. Автоподбор сразу создаст крыло. Сохраните исходный проект.',
+                 'Create a fuselage or assign that role. Auto-fit generates a wing immediately. Save your original project first.'),
+            step('wing', w.wbox_ly, 'Размер Y ограничивает полный размах до 98% ширины области. При ширине 9,20 м предел равен 9,016 м.',
+                 'Y size limits span to 98% of box width. A 9.20 m box permits up to 9.016 m.'),
+            step('wing', w.box_preview, 'Покажите область. Проверьте центр и размеры по XYZ. После генерации сверьте фактический размах в журнале.',
+                 'Preview the box. Check its centre and XYZ dimensions. Verify actual span in the log after generation.')]),
+        (text('Руль высоты и стабилизатор', 'Elevator and stabilizer'), [
+            step('stabilizers', w.hs_auto, 'Автоподбор использует фюзеляж. Для ручной установки отключите его и задайте размах, хорду, X и Z.',
+                 'Automatic sizing uses the fuselage. For manual placement disable it and enter span, chord, X and Z.'),
+            step('stabilizers', w.elev_deflection, 'Сначала проверьте нейтральное положение 0°. Затем попробуйте 5° и проверьте направление отклонения в проекции XZ.',
+                 'Check neutral at 0°. Then try 5° and verify the direction in XZ view.'),
+            step('stabilizers', w.generate_hs_button, 'Создайте ГО. В компонентах появятся стабилизатор и руль. Для сравнения Cm используйте одну точку приведения моментов.',
+                 'Generate the tailplane. Check for both stabilizer and elevator. Compare Cm about the same reference point.'), check]),
+        (text('Киль · вертикальное оперение', 'Fin · vertical tail'), [
+            step('stabilizers', w.vk_height, 'Задайте высоту от фюзеляжа, корневую хорду и стреловидность киля. Проверьте единицы.',
+                 'Enter height above the fuselage, root chord and sweep. Check units.'),
+            step('stabilizers', w.vk_pos_x, 'Совместите основание с хвостовой частью координатами X и Z. Проверьте положение сбоку.',
+                 'Place the fin root on the aft fuselage with X and Z. Inspect from the side.'),
+            step('stabilizers', w.generate_vk_button, 'Сгенерируйте ВО отдельно от ГО. Сверьте стык с фюзеляжем и горизонтальным оперением.',
+                 'Generate the fin separately. Check its junction with fuselage and tailplane.'), check]),
+        (text('Сдвиг и поворот детали', 'Move and rotate a part'), [
+            step('components', w.move_step, 'Выберите деталь. Шаг 0,01 м даёт 1 см за нажатие + или − по выбранной оси.',
+                 'Select a part. A 0.01 m step moves it by 1 cm per + or − along the selected axis.'),
+            step('components', w.angle_step, 'Задайте шаг в градусах. Используйте кнопки поворота или дугу в сцене. При отпускании угол округляется до шага.',
+                 'Set a step in degrees. Use rotation buttons or drag an arc. Releasing snaps the angle to the step.'), check]),
+        (text('Восстановление STL', 'STL reconstruction'), [
+            step('mesh', w.repair, 'Сначала сохраните исходную модель. При проблемах с оболочкой попробуйте приближённое восстановление. Сохраняется крупнейшая оболочка каждого файла.',
+                 'Save the original first. Try approximate reconstruction for a damaged shell. Only the largest shell per file survives.'),
+            step('mesh', w.samples, 'Проверьте детализацию на пробной сетке. Сверьте тонкие кромки и щели с исходной моделью. При потере деталей исправьте STL в CAD.',
+                 'Test the resolution on a trial mesh. Check edges and gaps against the source. Repair the STL in CAD if details disappear.'), check]),
+        (text('Ядра, OpenMP и MPI', 'CPU cores, OpenMP and MPI'), [
+            step('solver', w.parallel, 'OpenMP использует потоки одного процесса. Для MPI нужны соответствующая сборка SU2 и mpiexec. При сомнениях проверьте один поток.',
+                 'OpenMP uses one process with threads. MPI requires an MPI build and mpiexec. Test one thread if unsure.'),
+            step('solver', w.spin_cpu_cores, 'Начните с небольшого числа ядер. Сравнивайте время одной итерации на одинаковой сетке.',
+                 'Start with a few cores. Compare iteration times on the same mesh.'),
+            step('solver', w.btn_apply_cores, 'Примените нагрузку. У текущей точки OpenMP можно ограничить доступные ядра. Новое число потоков или процессов MPI вступит в силу при следующем запуске.',
+                 'Apply the load. You can restrict available CPUs during an OpenMP point. New thread or MPI process counts apply at the next start.')]),
+        (text('Сечение и график Cp', 'Section and Cp plot'), [
+            step('flow_viz', w.flow_point, 'Выберите точку с поверхностью и полем Cp. Для объёмного сечения рядом понадобится flow.vtu.',
+                 'Choose a point with surface Cp data. A volume slice also requires flow.vtu.'),
+            step('flow_viz', w.field_mode, 'Выберите «Сечение» и нормаль Y. Введите координату внутри крыла, вдали от фюзеляжа и законцовки.',
+                 'Choose Section and the Y normal. Set a coordinate inside the wing away from the fuselage and tip.'),
+            step('flow_viz', w.chord_button, 'Постройте Cp(x/c). График пересекает всю поверхность при заданном Y. Если попали другие детали, смените координату.',
+                 'Plot Cp(x/c). The cut includes the full surface at this Y. Change the coordinate if other parts appear.')])
     ]

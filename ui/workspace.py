@@ -172,6 +172,9 @@ class Tour(QWidget):
         self.info.setWordWrap(True)
         layout.addWidget(self.title)
         layout.addWidget(self.info)
+        self.open_step = QPushButton(tr('Перейти к этому шагу'))
+        self.open_step.clicked.connect(self.follow)
+        layout.addWidget(self.open_step)
         row=QHBoxLayout()
         self.back=QPushButton(tr('Назад'))
         self.back.clicked.connect(lambda: self.step(self.index-1))
@@ -239,6 +242,17 @@ class Tour(QWidget):
             self.step(self.index+1)
         elif e.key()==Qt.Key_Left and self.index:
             self.step(self.index-1)
+
+    def follow(self):
+        node, target, _ = self.steps[self.index]
+        self.start_item = node
+        self.start_scroll = self.w._settings_scroll.verticalScrollBar().value()
+        self.panel_hidden = False
+        self.close()
+        if node is self.w.item_flow_viz:
+            self.w._refresh_flow_points()
+        if target.isEnabled():
+            target.setFocus(Qt.OtherFocusReason)
 
     def closeEvent(self,e):
         self.w.tree.setCurrentItem(self.start_item if self.start_item.treeWidget() else self.w.item_components)
@@ -334,10 +348,12 @@ def navigate(w,node):
     w._settings_scroll.verticalScrollBar().setValue(0)
 
 
-def start_tour(w, route=0):
+def start_tour(w, route=0, target=None):
     if getattr(w,'tour',None) is None:
         studio.dismiss(w)
         w.tour=Tour(w)
+    if target is not None:
+        route = next(i for i, (_, steps) in enumerate(w.tour.routes) if steps[0][1] is target)
     w.tour.route.setCurrentIndex(route)
 
 
