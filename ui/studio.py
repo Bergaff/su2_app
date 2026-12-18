@@ -4,7 +4,8 @@ import re
 from PyQt5.QtCore import Qt, QEvent, QTimer, QSize, QSignalBlocker
 from PyQt5.QtGui import QKeySequence, QColor, QIcon, QPixmap, QPainter
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QLineEdit, QListWidget, QTreeWidgetItem, QToolButton)
+    QFrame, QLineEdit, QListWidget, QTreeWidgetItem, QToolButton, QAbstractSpinBox,
+    QSpinBox, QDoubleSpinBox, QAbstractScrollArea)
 
 from ui.i18n import tr, english, NODES
 
@@ -119,6 +120,7 @@ class Commands(QDialog):
 def parts(w):
     if 'part_nodes' not in vars(w):
         return
+    w.update_mesh_buttons()
     blocker = QSignalBlocker(w.tree)
     parent = w.item_components
     expanded = parent.isExpanded()
@@ -186,7 +188,101 @@ def dot(color):
     return QIcon(pix)
 
 
+def compact_number(field):
+    """Allow room for the sign, decimal places and suffix, independent of pane width."""
+    field.setButtonSymbols(QAbstractSpinBox.NoButtons)
+    if not hasattr(field, '_width_cap'):
+        field._width_cap = field.maximumWidth()
+    metrics = field.fontMetrics()
+    strings = [field.specialValueText(), field.text()]
+    for value in (field.minimum(), field.maximum()):
+        number = (field.locale().toString(value, 'f', field.decimals())
+                  if isinstance(field, QDoubleSpinBox) else str(value))
+        strings.append(field.prefix() + number + field.suffix())
+    width = max(metrics.horizontalAdvance(t) for t in strings) + 22
+    field.setMaximumWidth(min(field._width_cap, max(metrics.horizontalAdvance('000000')+22, width)))
+
+
+def stage_number(number, state, dark):
+    # Draw at double resolution so the labels also stay sharp at 150% scaling.
+    circle, ink = {
+        'active': ('#ffffff', '#08675f'),
+        'ready': ('#137b68', '#ffffff'),
+        'waiting': ('#394b5e', '#c4d2df') if dark else ('#e1e8ee', '#51677b'),
+    }[state]
+    pix = QPixmap(48, 40)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(circle))
+    painter.drawEllipse(0, 0, 40, 40)
+    font = painter.font()
+    font.setBold(True)
+    font.setPixelSize(24)
+    painter.setFont(font)
+    painter.setPen(QColor(ink))
+    painter.drawText(pix.rect().adjusted(0, 0, -8, 0), Qt.AlignCenter, str(number))
+    painter.end()
+    pix.setDevicePixelRatio(2)
+    return QIcon(pix)
+
+
+def update_steps(w):
+    if not hasattr(w, 'theme_action'):
+        return
+    node = w.tree.currentItem()
+    active = None
+    while node is not None:
+        if node is w.item_mesh:
+            active = 2
+        elif node is w.item_component:
+            active = 0
+        elif node is w.item_presets or node is w.item_study or node is w.item_results:
+            active = 3
+        elif node is w.item_global_defs:
+            active = 1
+        if active is not None:
+            break
+        node = node.parent()
+    model = any(b.get('visible', True) for b in w.bodies)
+    applied = not w.btn_apply_flight.isEnabled()
+    ready = (model, model and applied, w.mesh_ready, w.btn_run.isEnabled())
+    dark = w.theme_action.isChecked()
+    paused = w.btn_resume.isEnabled()
+    running = w.btn_cancel.isEnabled()
+    key = (active, ready, dark, english(), applied, w._meshing, paused, running)
+    if key == getattr(w, '_step_key', None):
+        return
+    w._step_key = key
+    hints = [
+        text('Модель загружена', 'Model loaded') if model else
+        text('Импортируйте или создайте модель', 'Import or create a model'),
+        text('Условия применены', 'Conditions applied') if applied else
+        text('Примените изменения условий полёта', 'Apply the changed flight conditions'),
+        text('Построение сетки', 'Building mesh') if w._meshing else
+        text('Сетка готова', 'Mesh ready') if w.mesh_ready else
+        text('Выберите качество и постройте сетку', 'Choose quality and build the mesh') if model else
+        text('Для построения нужна модель', 'A model is required to build a mesh'),
+        text('На паузе', 'Paused') if paused else text('Идёт расчёт', 'Running') if running else
+        text('Запуск доступен', 'Run enabled') if w.btn_run.isEnabled() else
+        text('Настройки решателя доступны. Для запуска нужна проверенная сетка.',
+             'Solver settings are available. Running requires a validated mesh.')]
+    for index, btn in enumerate(w.steps):
+        completed = ready[index] and (active is None or index < active)
+        state = 'active' if index == active else 'ready' if completed else 'waiting'
+        btn.setToolTip(hints[index])
+        btn.setAccessibleName(f'{index+1} {btn.text()}')
+        btn.setAccessibleDescription(hints[index])
+        btn.setProperty('stage', state)
+        btn.setIcon(stage_number(index + 1, state, dark))
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+        btn.update()
+
+
 def indicators(w):
+    update_steps(w)
     n = len(w.bodies)
     running = w.btn_cancel.isEnabled()
     paused = w.btn_resume.isEnabled()
@@ -259,6 +355,21 @@ def theme(w, dark):
     bg, card, edge, ink, soft, selected, accent = (
         ('#131d29','#1c2938','#384c61','#deebf3','#27384b','#244f57','#5ce1c3') if dark else
         ('#eef3f6','#ffffff','#d6e1e8','#22394b','#f2f6f9','#cfefea','#096c63'))
+    scroll_css = f"""
+        QScrollBar {{background:transparent; border:none; margin:0px}}
+        QScrollBar:vertical {{width:12px}}
+        QScrollBar:horizontal {{height:12px}}
+        QScrollBar::handle {{background:{"#5b7287" if dark else "#a5b7c5"};border-radius:3px}}
+        QScrollBar::handle:vertical {{margin:1px 3px;min-height:30px}}
+        QScrollBar::handle:horizontal {{margin:3px 1px;min-width:30px}}
+        QScrollBar::handle:hover {{background:{accent}}}
+        QScrollBar::handle:pressed {{background:#129984}}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0px;background:none;border:none}}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{width:0px;background:none;border:none}}
+        QScrollBar::up-arrow, QScrollBar::down-arrow, QScrollBar::left-arrow, QScrollBar::right-arrow {{
+            width:0px;height:0px;image:none;background:none;border:none}}
+        QScrollBar::add-page, QScrollBar::sub-page {{background:transparent;border:none}}
+    """
     w.setStyleSheet(w.base_style + f"""
         QMainWindow, QDialog, QStatusBar, QSplitter, QScrollArea, QTabWidget::pane {{background:{bg}; color:{ink}}}
         QWidget {{color:{ink}; selection-background-color:#157b73; selection-color:white}}
@@ -273,21 +384,28 @@ def theme(w, dark):
         QLabel, QCheckBox, QRadioButton {{color:{ink}}}
         QHeaderView::section, QTabBar::tab, QWidget#inspectorTitle {{background:{soft};color:{ink};border:1px solid {edge}}}
         QTabBar::tab:selected {{color:{accent}; background:{card};border-top:2px solid {accent}}}
-        QLineEdit, QTextEdit, QPlainTextEdit {{
+        QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit {{
             color:{ink}; background:{card};border:1px solid {edge};border-radius:4px;padding:3px}}
-        QComboBox, QAbstractSpinBox {{color:{ink};background-color:{card}}}
+        QComboBox {{color:{ink};background-color:{card}}}
+        QAbstractSpinBox:disabled {{background:{soft};color:#8190a0}}
+        QAbstractSpinBox:hover {{border-color:{accent}}}
         QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus {{border:1px solid {accent}}}
         QPushButton {{background:{soft}; color:{ink};border:1px solid {edge};border-radius:4px}}
         QPushButton:hover {{background:{selected};border-color:{accent}}}
         QToolButton {{padding:5px; background:transparent; color:{ink}; border-radius:4px;font-size:12px}}
         QToolButton::menu-indicator {{width:0}}
+        QToolButton[stage] {{border-radius:7px; padding:4px 5px; font-weight:600; border:1px solid transparent}}
+        QToolButton[stage="waiting"] {{background:{soft};color:{"#afbfce" if dark else "#5c7082"}}}
+        QToolButton[stage="ready"] {{background:{selected};color:{accent}}}
+        QToolButton[stage]:hover, QToolButton[stage]:focus {{border-color:{accent};color:{accent}}}
+        QToolButton[stage="active"] {{background:#08776c;color:white}}
+        QToolButton[stage="active"]:hover {{background:#09635a;color:white}}
+        QToolButton[stage]:pressed {{background:#064f4a;color:white}}
         QPushButton#primary, QToolButton#run:enabled {{background:#08776c;color:white}}
         QToolButton:disabled {{color:#8393a2}}
         QFrame#invitation {{background:{selected}}}
-        QScrollBar:vertical {{background:{soft};width:11px}}
-        QScrollBar::handle:vertical {{background:#8294a5; min-height:20px; border-radius:4px}}
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0}}
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background:transparent}}
+        {scroll_css}
+        QAbstractScrollArea::corner {{background:transparent}}
         QToolTip {{color:{ink};background:{card};border:1px solid {edge}}}
     """)
     from PyQt5 import sip
@@ -296,12 +414,20 @@ def theme(w, dark):
             continue
         label.setStyleSheet(re.sub(r'(?<!-)color:\s*#[0-9a-fA-F]+', 'color:'+ink, style) if dark else style)
     w.orientation.setStyleSheet(f'color:{accent};background:{soft};padding:4px')
+    for field in w.findChildren((QSpinBox, QDoubleSpinBox)):
+        compact_number(field)
+    for area in w.findChildren(QAbstractScrollArea):
+        area.verticalScrollBar().setStyleSheet(scroll_css)
+        area.horizontalScrollBar().setStyleSheet(scroll_css)
+    w.w_naca.setMaximumWidth(w.w_span.maximumWidth())
+    update_steps(w)
     w.plotter.set_background('#304258' if dark else '#f7fafc')
     w.plotter.render()
 
 
 def install(w, view):
     w.inspector_sizes = [530, max(330,w.width()-530)]
+    w.tree.itemSelectionChanged.connect(lambda: update_steps(w))
     w.tree.itemClicked.connect(lambda *_: inspector(w, True) if w.settings_container.isHidden() else None)
     w.part_nodes = []
     w.tree.itemChanged.connect(lambda item, _: visibility(w, item))

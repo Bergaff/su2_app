@@ -2047,8 +2047,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.clock_timer.start(250)
         self._system_monitor = None
         QTimer.singleShot(400, self.update_system_status)
-        # По умолчанию открываем Global Definitions (там теперь и условия, и правила)
-        self.tree.setCurrentItem(self.item_rules)
+        self.tree.setCurrentItem(self.item_components)
         self.update_isa()
         self.update_mode_ui()
         self.log_text.append(tr("AeroOpt запущен."))
@@ -2191,9 +2190,18 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.ribbon_btn_resume.setEnabled(resume)
         self.btn_cancel.setEnabled(cancel)
         self.ribbon_btn_cancel.setEnabled(cancel)
-        busy = pause or cancel
-        self.btn_make_mesh.setEnabled(not busy and not self._meshing)
-        self.build_now.setEnabled(not busy and not self._meshing)
+        busy = pause or resume or cancel
+        self.ribbon_btn_pause.setVisible(pause)
+        self.ribbon_btn_resume.setVisible(resume)
+        self.ribbon_btn_cancel.setVisible(cancel)
+        self.build_now.setVisible(not busy)
+        self.update_mesh_buttons()
+
+    def update_mesh_buttons(self):
+        busy = self.btn_cancel.isEnabled() or self.btn_pause.isEnabled() or self.btn_resume.isEnabled()
+        can_build = not busy and not self._meshing and any(b.get("visible", True) for b in self.bodies)
+        self.btn_make_mesh.setEnabled(can_build)
+        self.build_now.setEnabled(can_build)
 
     # =============================================================
     # ПОЛЁТНЫЕ УСЛОВИЯ (новое)
@@ -5134,15 +5142,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.ribbon_btn_run.setEnabled(False)
         if not self.bodies:
             QMessageBox.warning(self, "Ошибка", "Нет компонентов для построения сетки.")
-            self.btn_make_mesh.setEnabled(True)
-            self.build_now.setEnabled(True)
+            self.update_mesh_buttons()
             return
         os.makedirs(WORK_DIR_BASE, exist_ok=True)
         visible = [b for b in self.bodies if b.get("visible", True)]
         if not visible:
             QMessageBox.warning(self, "Ошибка", "Нет видимых компонентов.")
-            self.btn_make_mesh.setEnabled(True)
-            self.build_now.setEnabled(True)
+            self.update_mesh_buttons()
             return
         stl_paths = []
         t_save_start = time.time()
@@ -5164,8 +5170,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.log_text.append(f"  Ошибка: {b['name']}: {e}")
         if len(stl_paths) != len(visible):
             QMessageBox.critical(self, "Ошибка", "Не удалось сохранить все компоненты.")
-            self.btn_make_mesh.setEnabled(True)
-            self.build_now.setEnabled(True)
+            self.update_mesh_buttons()
             return
         self.log_text.append(
             f"  Сохранение STL заняло {time.time() - t_save_start:.1f}с"
@@ -5263,8 +5268,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             if not valid:
                 self.mesh_ready = False
                 QMessageBox.critical(self, "Сетка создана, но некорректна", valid_msg)
-                self.btn_make_mesh.setEnabled(True)
-                self.build_now.setEnabled(True)
+                self.update_mesh_buttons()
                 return
             self.mesh_ready = True
             self.log_text.append(f"Готово: {valid_msg}")
@@ -5318,8 +5322,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.lbl_su2_status.setStyleSheet("color: #9B2C2C; font-weight: bold;")
             if msg != "Построение отменено.":
                 workspace.report_error(self, "Ошибка генерации сетки", msg)
-        self.btn_make_mesh.setEnabled(True)
-        self.build_now.setEnabled(True)
+        self.update_mesh_buttons()
 
     # =============================================================
     # АДАПТИВНАЯ СЕТКА (SU2_ADAPT по решению)
@@ -7007,6 +7010,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         dirty = (self.input_speed.value(),self.input_alt.value(),self.input_aoa.value()) != (
             self.flight.speed_m_s,self.flight.altitude_m,self.flight.aoa_deg)
         self.btn_apply_flight.setEnabled(dirty)
+        if hasattr(self, "theme_action"):
+            studio.update_steps(self)
         self.btn_apply_flight.setText(tr('Применить условия полёта' if dirty else 'Условия применены'))
 
     def resizeEvent(self,event):
@@ -7544,8 +7549,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if hasattr(self, 'points_table'):
             self.load_opt_points_preset("cruise")
 
-        # Дерево → Global Definitions
-        self.tree.setCurrentItem(self.item_rules)
+        self.tree.setCurrentItem(self.item_components)
 
         self.log_text.append("Интерфейс сброшен к начальным значениям.")
         self.project_saved = False

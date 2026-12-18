@@ -6,6 +6,8 @@ AeroOpt — настольное приложение для расчёта об
 
 ![Самолёт в AeroOpt. Слева дерево проекта и параметры крыла, справа трёхмерная модель и журнал](docs/images/workspace.png)
 
+Панель **Модель → Полёт → Сетка → Решатель** показывает текущий этап бирюзовым цветом. Наведите указатель на номер, чтобы узнать, что готово. Нажмите на этап, чтобы открыть его настройки. [Пример работы с панелью](docs/images/mesh-steps.png).
+
 ### Разделы руководства
 
 [CAD и механизация](docs/manual.md#geometry) · [Сетка и GCI](docs/manual.md#refine) · [Решатели](docs/manual.md#numerics) · [Оптимизация](docs/manual.md#opt) · [Массы и центровка](docs/manual.md#balance) · [Прочность](docs/manual.md#strength) · [V‑n](docs/manual.md#vn) · [Флаттер](docs/manual.md#elastic) · [Поля потока](docs/manual.md#fields) · [Отчёты](docs/manual.md#reports)

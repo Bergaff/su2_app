@@ -1,11 +1,11 @@
 """Small-screen workspace, touchpad navigation and guided first run."""
 import math
 from ui import studio
-from PyQt5.QtCore import Qt, QEvent, QObject, QTimer, QRect, QPoint, QSettings
+from PyQt5.QtCore import Qt, QEvent, QObject, QTimer, QRect, QPoint, QSettings, QSize
 from PyQt5.QtGui import QPainter, QColor, QRegion, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout,
     QPushButton, QToolButton, QMenu, QStyle, QShortcut, QAbstractSpinBox, QComboBox,
-    QSlider, QDialog, QFileDialog, QScrollArea, QPlainTextEdit, QMessageBox,
+    QSlider, QSpinBox, QDoubleSpinBox, QDialog, QFileDialog, QScrollArea, QPlainTextEdit, QMessageBox,
     QDialogButtonBox, QSizePolicy, QHeaderView, QFrame, QAbstractScrollArea)
 from ui.i18n import tr, english, set_language, translate_window
 
@@ -91,6 +91,8 @@ class Navigation(QObject):
 
     def eventFilter(self,obj,e):
         kind = e.type()
+        if kind in (QEvent.Show, QEvent.FontChange) and isinstance(obj, (QSpinBox, QDoubleSpinBox)):
+            studio.compact_number(obj)
         if kind == QEvent.Wheel and isinstance(obj,(QAbstractSpinBox,QComboBox,QSlider)):
             if isinstance(obj,QComboBox) and obj.view().isVisible():
                 return False
@@ -247,7 +249,7 @@ def toolbar(w,layout):
     bar.setObjectName('commands')
     row=QHBoxLayout(bar)
     row.setContentsMargins(5,3,5,3)
-    row.setSpacing(3)
+    row.setSpacing(2)
     def button(text,slot=None,icon=None,tip=None):
         b=QToolButton()
         b.setText(text)
@@ -263,20 +265,33 @@ def toolbar(w,layout):
     save=button('',w.save_project,QStyle.SP_DialogSaveButton,'Сохранить · ПКМ — сохранить как…')
     save.setContextMenuPolicy(Qt.CustomContextMenu)
     save.customContextMenuRequested.connect(lambda _:w.save_project_as())
-    w.model_button=button('1  Модель ▾')
+    w.steps=[]
+    def stage(title,slot=None):
+        if w.steps:
+            arrow=QLabel('›')
+            arrow.setStyleSheet('font-size:17px;color:#8296a7')
+            row.addWidget(arrow)
+        btn=button(title,slot)
+        btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        btn.setIconSize(QSize(24,20))
+        w.steps.append(btn)
+        return btn
+    w.model_button=stage('Модель ▾')
     w.model_button.setPopupMode(QToolButton.InstantPopup)
     w.model_button.setMenu(QMenu(w.model_button))
     menu=w.model_button.menu()
-    menu.addAction('Импорт…',lambda: (w.tree.setCurrentItem(w.item_components),w.load_stl_import()))
+    menu.aboutToShow.connect(lambda: navigate(w,w.item_components))
+    menu.addAction('Импорт…',w.load_stl_import)
     menu.addAction('Полный самолёт',w.generate_full_aircraft)
     menu.addSeparator()
     for title,key in [('Фюзеляж','fuselage'),('Крыло','wing'),('Оперение','stabilizers'),('Компоненты','components')]:
         menu.addAction(title,lambda _,k=key: navigate(w,getattr(w,'item_'+k)))
-    button('2  Полёт',lambda: navigate(w,w.item_rules))
-    w.mesh_page_button=button('3  Сетка',lambda: navigate(w,w.item_mesh))
+    stage('Полёт',lambda: navigate(w,w.item_rules))
+    w.mesh_page_button=stage('Сетка',lambda: navigate(w,w.item_mesh))
+    stage('Решатель',lambda: navigate(w,w.item_solver))
+    row.addSpacing(5)
     w.build_now=button('Построить',w.make_mesh_from_bodies)
     w.ribbon_btn_mesh=w.build_now
-    button('4  Решатель',lambda: navigate(w,w.item_solver))
     w.ribbon_btn_run=button('▶  Запуск',w.start_calculation)
     w.ribbon_btn_run.setObjectName('run')
     w.ribbon_btn_pause=button('',w.pause_calculation,QStyle.SP_MediaPause,'Пауза')
