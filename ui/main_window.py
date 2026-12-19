@@ -704,7 +704,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
         # ==================== ОСНОВНОЙ СПЛИТТЕР =======================
         self.outer_splitter = QSplitter(Qt.Horizontal)
-        main_layout.addWidget(self.outer_splitter)
+        main_layout.addWidget(self.outer_splitter, 1)
 
         self.left_panel_splitter = QSplitter(Qt.Horizontal)
         self.outer_splitter.addWidget(self.left_panel_splitter)

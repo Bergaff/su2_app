@@ -430,6 +430,11 @@ def install(w):
     w.bottom_tabs.setMinimumHeight(115)
     w.bottom_tabs.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
     w._plot_interactor.setMinimumSize(100,100)
+    # Give spare width to the scene. Dragging a handle still changes the
+    # preferred width of the inspector or tree independently.
+    for splitter in (w.outer_splitter, w.left_panel_splitter):
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
     w.outer_splitter.setSizes([530,max(330,w.width()-530)])
     w.right_splitter.setSizes([450,210])
     w.table.horizontalHeader().setMinimumSectionSize(32)
