@@ -36,6 +36,8 @@ def tasks(w):
               'STEP, IGES and BREP assemblies require Gmsh. Enable splitting before import for separate roles.'),
              (w.bodies_table, 'Назначьте роли в таблице. Для опорных размеров проверьте первую деталь с ролью «Крыло».',
               'Assign roles in the table. Check the first Wing entry used for reference dimensions.'),
+             (w.material_button, 'Выделите детали и назначьте материал или плотность. Проверьте массу в кг, затем в «Балансировке» нажмите «Из модели».',
+              'Select parts and assign a material or density. Check masses in kg and use From model in Balance.'),
              (w.btn_add_import, 'Сверьте число деталей с исходной сборкой и размах с чертежом. Перед сравнением сил проверьте Sref и Lref в журнале.',
               'Check the part count and span against the assembly. Verify Sref and Lref in the log before comparing forces.')),
         task('cad', 'rules', 'Единицы и масштаб', 'Units and scale',

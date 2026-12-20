@@ -1,5 +1,17 @@
 """English display strings keyed by Russian source text."""
 EN = {
+  "Материал…": "Material…",
+  "Материал и масса": "Material and mass",
+  "Масса деталей": "Parts mass",
+  "Деталей": "Parts",
+  "Без материала": "No material",
+  "Своя плотность": "Custom density",
+  "Плотность, кг/м³": "Density, kg/m³",
+  "Выберите строки компонентов.": "Select component rows.",
+  "Назначено вручную": "Assigned manually",
+  "Сплошное тело. Проверьте масштаб и плотность. Пересечения учитываются повторно.": "Solid model. Verify scale and density. Overlaps are counted more than once.",
+  "Для обновления балансировки нажмите «Из модели».": "Click From model to update Balance.",
+  "Материал": "Material",
   "Дополнительные функции": "Additional tools",
   "Перейти к этому шагу": "Go to this step",
   "Как настроить?": "How to set up",

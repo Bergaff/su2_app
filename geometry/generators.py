@@ -586,7 +586,7 @@ _SI_PREFIX_TO_M = {
 }
 
 _SI_UNIT_RE = re.compile(
-    r"SI_UNIT\s*\(\s*\.(?P<prefix>[A-Z$]*)\.\s*,\s*\.METRE\.\s*\)",
+    r"SI_UNIT\s*\(\s*(?:\.(?P<prefix>[A-Z$]*)\.|\$)\s*,\s*\.METRE\.\s*\)",
     re.IGNORECASE)
 _CONV_UNIT_RE = re.compile(
     r"CONVERSION_BASED_UNIT\s*\(\s*'(?P<name>[^']+)'",
@@ -616,6 +616,14 @@ def cad_detect_units(path: str):
             head = f.read(4_000_000)
     except Exception:
         return None
+    # Density definitions may also reference metres. Prefer the geometry context.
+    context = re.search(r"GLOBAL_UNIT_ASSIGNED_CONTEXT\s*\(\s*\(([^)]+)", head, re.I)
+    if context:
+        for ref in re.findall(r"#\d+", context[1]):
+            entity = re.search(ref+r"\s*=\s*([^;]+);", head, re.I)
+            if entity and "LENGTH_UNIT" in entity[1].upper():
+                head = entity[1]
+                break
     m = _SI_UNIT_RE.search(head)
     if m:
         prefix = (m.group("prefix") or "").upper()
@@ -647,6 +655,12 @@ def cad_to_stl(src_path: str, out_path: str, log=None,
     """
     if log:
         log(f"  Конвертация CAD → STL: {os.path.basename(src_path)}")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    if str(src_path).lower().endswith(".obj"):
+        model = pv.read(src_path).triangulate().clean()
+        model.points = model.points * scale
+        model.save(out_path)
+        return out_path
     try:
         import gmsh
     except Exception as e:
@@ -654,7 +668,6 @@ def cad_to_stl(src_path: str, out_path: str, log=None,
             "Модуль gmsh недоступен — Direct CAD Import требует gmsh. "
             f"({e})") from e
 
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Verbosity", 2)
@@ -790,7 +803,7 @@ def cad_inspect(src_path: str, log=None) -> list:
 
 def cad_split_to_stl(src_path: str, out_dir: str, log=None,
                      min_volume: float = 1e-9,
-                     lin_size: float = 0.0) -> list:
+                     lin_size: float = 0.0, scale: float = 1.0) -> list:
     """Раскладывает многодетальную CAD-сборку на отдельные STL.
 
     Для каждого твёрдого тела сборки пишется свой файл
@@ -829,7 +842,9 @@ def cad_split_to_stl(src_path: str, out_dir: str, log=None,
             # удаляем все тела, кроме нужного
             others = [(3, t) for _d, t in gmsh.model.getEntities(3) if t != tag]
             if others:
-                gmsh.model.removeEntities(others, deleteMesh=False)
+                gmsh.model.occ.remove(others, recursive=True)
+            if scale != 1.0:
+                gmsh.model.occ.dilate([(3, tag)], 0., 0., 0., scale, scale, scale)
             gmsh.model.occ.synchronize()
             if lin_size and lin_size > 0:
                 gmsh.option.setNumber("Mesh.CharacteristicLengthMax",
@@ -857,10 +872,10 @@ def cad_split_to_stl(src_path: str, out_dir: str, log=None,
             continue
         results.append({"tag": tag, "name": info.get("name", ""),
                         "stl": out_path, "triangles": n_tri,
-                        "volume": info.get("volume", 0.0)})
+                        "volume": info.get("volume", 0.0)*scale**3})
         if log:
             log(f"  Готово: {os.path.basename(out_path)}: {n_tri} треугольников, "
-                f"V={info.get('volume', 0.0):.4g} м³")
+                f"V={info.get('volume', 0.0)*scale**3:.4g} м³")
 
     if not results:
         raise RuntimeError("Не удалось триангулировать ни одно тело сборки.")

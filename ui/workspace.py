@@ -323,7 +323,7 @@ def toolbar(w,layout):
     save.setToolTip('Сохранить · ПКМ — сохранить как…')
     save.setAccessibleName(tr('Сохранить проект'))
     save.clicked.connect(w.save_project)
-    w.menuBar().setCornerWidget(save, Qt.TopRightCorner)
+    w.menuBar().setCornerWidget(save, Qt.TopLeftCorner)
     save.setContextMenuPolicy(Qt.CustomContextMenu)
     save.customContextMenuRequested.connect(lambda _:w.save_project_as())
     w.steps=[]

@@ -148,8 +148,8 @@ class Tests(unittest.TestCase):
             w.resize(960, 600)
             w.show()
             app.processEvents()
-            self.assertIs(w.menuBar().cornerWidget(), w.save_button)
             from PyQt5.QtCore import Qt
+            self.assertIs(w.menuBar().cornerWidget(Qt.TopLeftCorner), w.save_button)
             from ui.guides import CATEGORIES, catalog
             from ui.guide_buttons import populate
             from PyQt5.QtWidgets import QMenu, QGroupBox, QToolButton

@@ -498,6 +498,8 @@ class _ButtonTextFitFilter(QObject):
 
 from ui.model_tools import ModelTools, hint
 from ui import workspace
+from ui import materials
+from geometry.materials import step_materials, obj_material, estimate
 from ui.i18n import Combo as QComboBox, tr
 from ui import studio
 
@@ -1058,16 +1060,26 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.unified_mesh = None
         self.unified_actor = None
         self.unified_path = None
-        self.bodies_table = QTableWidget(0, 2)
-        self.bodies_table.setHorizontalHeaderLabels(["Компонент", "Роль"])
-        self.bodies_table.horizontalHeader().setStretchLastSection(True)
+        self.bodies_table = QTableWidget(0, 3)
+        self.bodies_table.setHorizontalHeaderLabels(["Компонент", "Роль", "кг"])
+        from PyQt5.QtWidgets import QHeaderView
+        self.bodies_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.bodies_table.setColumnWidth(1, 95)
+        self.bodies_table.setColumnWidth(2, 70)
+        self.bodies_table.setMinimumHeight(125)
         self.bodies_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.bodies_table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.bodies_table.cellClicked.connect(self.on_table_click)
         lay3.addWidget(self.bodies_table)
+        self.mass_summary = QLabel()
+        self.mass_summary.hide()
+        lay3.addWidget(self.mass_summary)
         tool_layout = QHBoxLayout()
         self.btn_remove = QPushButton("Удалить")
         self.btn_remove.clicked.connect(self.remove_body)
+        self.material_button = QPushButton("Материал…")
+        self.material_button.clicked.connect(lambda: materials.edit(self))
+        tool_layout.addWidget(self.material_button)
         tool_layout.addWidget(self.btn_remove)
         lay3.addLayout(tool_layout)
         self.transform_controls(lay3)
@@ -3232,12 +3244,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 except Exception:
                     pass
         data = {
+            "model_unit_factor": self._model_unit_factor,
             "domain": self.domain_options(),
             "fuselage_signature":self.fuselage_signature,
             "steps": [self.move_step.value(),self.angle_step.value()],
             "bodies": [
                 {"generated_fuselage":b.get("generated_fuselage",False), "pose":b.get("pose"), "name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
-                 "role": b["role"],
+                 "role": b["role"], "material": b.get("material"),
                  "visible": b.get("visible", True)}
                 for b in self.bodies
             ],
@@ -3391,6 +3404,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.bodies.clear()
         self.next_body_id = 0
         self.fuselage_signature=tuple(data.get("fuselage_signature") or ())
+        self._model_unit_factor = float(data.get("model_unit_factor") or 1.)
+        self.combo_model_units.setCurrentIndex(max(0, self.combo_model_units.findData(self._model_unit_factor)))
         domain = data.get("domain", {})
         self.domain_shape.setCurrentIndex(max(0,self.domain_shape.findData(domain.get("shape","auto"))))
         self.domain_radius.setValue(domain.get("radius",0))
@@ -3412,6 +3427,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                                   show_edges=self.model_edges)
                     self.bodies.append({
                         "id": self.next_body_id, "name": item["name"],
+                        "material": item.get("material"),
                         "generated_fuselage":item.get("generated_fuselage",False),
                         "path": item["path"], "role": role, "pose":item.get("pose") or np.eye(4).tolist(),
                         "visible": item.get("visible", True), "color": color,
@@ -3874,6 +3890,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 continue
             try:
                 m.points = np.asarray(m.points, dtype=float) * k
+                b["pose"] = (np.diag([k,k,k,1]) @ np.asarray(b.get("pose") or np.eye(4))).tolist()
                 moved += 1
             except Exception as e:
                 failed += 1
@@ -3891,6 +3908,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if before and after:
             self.log_text.append(f"  Габарит был {before} м, стал {after} м.")
         self._refresh_model_units_label()
+        if any(b.get("material") for b in self.bodies):
+            materials.refresh(self)
         self.invalidate_mesh("изменены единицы модели")
 
     def calculate_reference_data(self):
@@ -3984,7 +4003,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # КАМЕРУ НЕ СБРАСЫВАЕМ
         self.update_flow_arrow()
 
-    def _cad_try_split(self, path: str, role: str) -> bool:
+    def _cad_try_split(self, path, role, scale, records) -> bool:
         """Импорт CAD-сборки по телам. True — если импорт выполнен.
 
         Возвращает False, если в файле одно тело или gmsh недоступен:
@@ -4005,7 +4024,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             parts = cad_split_to_stl(
-                path, WORK_DIR_BASE,
+                path, WORK_DIR_BASE, scale=scale,
                 log=lambda m: self.log_text.append(m))
         except Exception as e:
             QApplication.restoreOverrideCursor()
@@ -4015,14 +4034,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if not parts:
             return False
         for part in parts:
-            self._add_body(part["stl"], role)
-            if self.bodies:
+            previous = len(self.bodies)
+            product = part.get("name", "").split("/")[-1].strip()
+            self._add_body(part["stl"], role, records.get(product) or records.get(""), defer=True)
+            if len(self.bodies) > previous:
                 self.bodies[-1]["name"] = (
                     f"{part.get('name') or os.path.basename(part['stl'])}"
                     f" ({part['triangles']} тр.)")
         self.update_bodies_table()
         self.update_flow_arrow()
         self.log_text.append(f"Готово: Сборка импортирована по телам: {len(parts)}")
+        self.log_text.append(self.mass_summary.text())
         return True
 
     @staticmethod
@@ -4069,12 +4091,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     break
             prompt = (
                 "В файле объявлены единицы: %s.\n"
-                "Координаты читаются как есть, расчёт идёт в метрах.\n\n"
+                "После импорта размеры должны быть в метрах.\n\n"
                 "В каких единицах задана модель?" % name)
         else:
             prompt = (
                 "Единицы в файле определить не удалось.\n"
-                "Координаты читаются как есть, расчёт идёт в метрах.\n\n"
+                "После импорта размеры должны быть в метрах.\n\n"
                 "В каких единицах задана модель?")
 
         choice, ok = QInputDialog.getItem(
@@ -4086,7 +4108,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 return f
         return 1.0
 
-    def _add_body(self, path, role):
+    def _add_body(self, path, role, material=None, defer=False):
         ext = os.path.splitext(path)[1].lower()
         source_path = path
         if ext in CAD_EXTENSIONS:
@@ -4096,14 +4118,25 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append(
                 f"Direct CAD Import: {os.path.basename(path)} ({ext})")
             os.makedirs(WORK_DIR_BASE, exist_ok=True)
-            if self.chk_cad_split.isChecked() and self._cad_try_split(path, role):
-                return
             stl_name = f"_cad_{self.next_body_id}_{os.path.splitext(os.path.basename(path))[0]}.stl"
             stl_path = os.path.join(WORK_DIR_BASE, stl_name)
             scale = self._cad_ask_scale(path)
             if scale is None:
                 self.log_text.append("  Импорт отменён пользователем.")
                 return
+            try:
+                records = {"": obj_material(path)} if ext == ".obj" else step_materials(path)
+            except (OSError, ValueError, OverflowError) as exc:
+                records = {}
+                self.log_text.append(f"Материал не прочитан: {exc}")
+            if ext in (".step", ".stp"):
+                # OpenCASCADE normalizes STEP lengths to millimetres before meshing.
+                declared = cad_detect_units(path)
+                if declared:
+                    scale *= .001 / declared[1]
+            if ext != ".obj" and self.chk_cad_split.isChecked() and self._cad_try_split(path, role, scale, records):
+                return
+            material = records.get("")
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 cad_to_stl(path, stl_path,
@@ -4128,13 +4161,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             actor = self.plotter.add_mesh(mesh, color=color, opacity=0.8,
                                           show_edges=self.model_edges)
             self.bodies.append({
-                "id": self.next_body_id, "name": os.path.basename(source_path),
+                "id": self.next_body_id, "name": os.path.basename(source_path), "material": material,
                 "path": path, "role": role, "visible": True, "color": color,
                 "mesh": mesh, "actor": actor,
             })
             self.next_body_id += 1
-            self.update_bodies_table()
+            if not defer:
+                self.update_bodies_table()
             self.log_text.append(f"Готово: Загружен: {os.path.basename(source_path)}")
+            if material and not defer:
+                cell = self.bodies_table.item(len(self.bodies)-1, 2)
+                self.log_text.append(f"{material['name']} · {cell.text()} кг · {cell.toolTip()}")
             self.invalidate_mesh("загружен новый STL")
         except Exception as e:
             self.log_text.append(f"Ошибка загрузки: {e}")
@@ -4321,6 +4358,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 lambda idx, c=combo, bid=body["id"]:
                 self.on_role_changed(bid, c.currentData()))
             self.bodies_table.setCellWidget(row, 1, combo)
+        materials.refresh(self)
         # update_model_builder_bodies — теперь no-op (узла в дереве нет)
         self.update_model_builder_bodies()
         studio.parts(self)
@@ -4525,6 +4563,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             if body.get("scene_hidden"):
                 body["actor"].SetVisibility(False)
             self.plotter.render()
+            materials.refresh(self)
             self.invalidate_mesh("геометрия упрощена")
         except Exception as e:
             self.log_text.append(f"  Ошибка упрощения: {e}")
@@ -7865,7 +7904,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             t.removeRow(r)
 
     def balance_fill_from_bodies(self):
-        """Строки из загруженных тел: имя + габаритный центр (масса = 0)."""
+        """Строки из загруженных тел: масса и центр однородного тела, иначе центр габаритов."""
         t = self.mb_w["table"]
         self._last_balance = None
         self._last_balance_mass = 0.0
@@ -7876,16 +7915,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 continue
             r = t.rowCount()
             t.insertRow(r)
-            bb = mesh.bounds  # x0 x1 y0 y1 z0 z1
-            vals = [str(b.get("name", "тело")), "0.0",
-                    f"{0.5 * (bb[0] + bb[1]):.3f}",
-                    f"{0.5 * (bb[2] + bb[3]):.3f}",
-                    f"{0.5 * (bb[4] + bb[5]):.3f}"]
+            mass, center, _ = estimate(b)
+            if center is None:
+                bb = mesh.bounds
+                center = [(bb[i]+bb[i+1])/2 for i in (0,2,4)]
+            vals = [str(b.get("name", "тело")), f"{mass:.12g}" if mass else "0.0",
+                    *(f"{v:.12g}" for v in center)]
             for c, val in enumerate(vals):
                 t.setItem(r, c, QTableWidgetItem(val))
         self.log_text.append(
             f"Балансировка: компонентов из модели — {t.rowCount()}; "
-            "заполните массы (и уточните ЦМ при необходимости).")
+            "заполните нулевые массы и проверьте ЦМ.")
 
     def _balance_items(self, strict=False) -> list:
         """Таблица баланса → список для physics.balance."""
