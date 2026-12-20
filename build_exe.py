@@ -1,3 +1,4 @@
+import argparse
 import os
 import shutil
 import stat
@@ -153,7 +154,54 @@ def _prepare_dist(project_root):
     return True
 
 
+def prepare_environment(project_root, with_mesh):
+    os.environ["QT_API"] = "pyqt5"
+    print(f"Python {sys.version.split()[0]} ({sys.executable})", flush=True)
+    install = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+               "-r", "requirements-build.txt"]
+    if with_mesh:
+        install.extend(["-r", "requirements-mesh.txt"])
+    checks = [
+        "import PyInstaller, docx, openpyxl, psutil",
+        "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey",
+        "from license_client.license_checker import LicenseChecker, LicenseStatus",
+        "from PyQt5.QtWidgets import QApplication",
+        "from pyvistaqt import QtInteractor",
+        "import pyvista.plotting.affine_widget, scipy.spatial, matplotlib.backends.backend_qt5agg",
+        "from ui.main_window import main",
+    ]
+    if with_mesh:
+        checks.append("import gmsh, tetgen, trimesh, manifold3d")
+    # A fresh process sees newly installed packages and detects DLL failures.
+    probe = [sys.executable, "-c", "\n".join(checks)]
+    log_path = os.path.join(project_root, "build_prepare.log")
+    try:
+        with open(log_path, "w", encoding="utf-8") as log:
+            log.write(f"{sys.executable} {sys.version}\n")
+            for cmd in (install, probe):
+                log.write(subprocess.list2cmdline(cmd) + "\n")
+                with subprocess.Popen(cmd, cwd=project_root, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                      errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8")) as proc:
+                    for line in proc.stdout:
+                        log.write(line)
+                        print(line, end="", flush=True)
+                    if status := proc.wait():
+                        raise subprocess.CalledProcessError(status, cmd)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"Ошибка подготовки сборки ({exc}). Подробности выше и в {log_path}.")
+        print("Для повторной установки из корня проекта:", subprocess.list2cmdline(install))
+        raise SystemExit(1) from exc
+    print("Готово. Зависимости и импорт главного окна проверены.")
+
+
 def build():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true", help="Подготовить окружение без очистки dist и сборки")
+    parser.add_argument("--with-mesh", action="store_true", help="Установить и проверить Gmsh и TetGen")
+    args = parser.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     print("=" * 60)
     print("AeroOpt v4.1 Standalone Executable Build Script")
     print("=" * 60)
@@ -164,25 +212,13 @@ def build():
         print("   только под ту ОС, где запущен. Скопируйте проект на Windows-ПК и")
         print("   запустите там:  python build_exe.py\n")
 
-    try:
-        import PyInstaller  # noqa: F401
-        print("Готово: PyInstaller обнаружен.")
-    except ImportError:
-        print("Установка PyInstaller...")
-        try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
-        except Exception as e:
-            print(f"Не удалось установить PyInstaller: {e}")
-            print("   Выполните вручную: pip install pyinstaller")
-            return
-
     project_root = os.path.dirname(os.path.abspath(__file__))
     lic_dir = os.path.join(project_root, "license_client")
 
     if not os.path.isdir(lic_dir):
         print(f"Ошибка: Папка license_client не найдена: {lic_dir}")
         print("   Убедитесь, что license_client/ лежит рядом с su2_gui.py")
-        return
+        raise SystemExit(1)
     if not os.path.isfile(os.path.join(lic_dir, "__init__.py")):
         with open(os.path.join(lic_dir, "__init__.py"), "w", encoding="utf-8") as f:
             f.write('from .license_checker import LicenseChecker, LicenseStatus\n')
@@ -191,44 +227,9 @@ def build():
     else:
         print("Готово: license_client/__init__.py найден")
 
-    # Используем тот же интерпретатор для pip, проверки Ed25519 и PyInstaller.
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        crypto_major = int(version("cryptography").split(".", 1)[0])
-    except PackageNotFoundError:
-        crypto_major = 0
-
-    if crypto_major < 41:
-        print(f"Установка cryptography для {sys.executable}...", flush=True)
-        install = [sys.executable, "-m", "pip", "install", "-r", "requirements-license.txt"]
-        try:
-            subprocess.check_call(install, cwd=project_root)
-        except (OSError, subprocess.CalledProcessError) as exc:
-            print(f"Не удалось установить cryptography: {exc}")
-            print("Выполните из корня проекта:", subprocess.list2cmdline(install))
-            raise SystemExit(1)
-
-    try:
-        pv_version = tuple(map(int,version("pyvista").split(".")[:2]))
-    except (PackageNotFoundError,ValueError):
-        pv_version = ()
-    if pv_version < (0,49):
-        print("Для манипулятора и восстановления STL нужен PyVista 0.49 или новее.")
-        subprocess.check_call([sys.executable,"-m","pip","install","pyvista>=0.49"],cwd=project_root)
-
-    # После pip проверяем импорт в новом процессе, включая нативный модуль.
-    checks = [
-        ("cryptography (Ed25519)",
-         "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey"),
-        ("license_client", "from license_client.license_checker import LicenseChecker, LicenseStatus"),
-    ]
-    for name, check in checks:
-        try:
-            subprocess.check_call([sys.executable, "-c", check], cwd=project_root)
-        except (OSError, subprocess.CalledProcessError):
-            print(f"Ошибка импорта {name} в {sys.executable}. Подробности выше.")
-            raise SystemExit(1)
-        print(f"Готово: {name} импортирован.")
+    prepare_environment(project_root, args.with_mesh)
+    if args.check:
+        return
 
     from license_client.build_key import prepare
     try:
@@ -243,7 +244,7 @@ def build():
     entry = "su2_gui.py"
     if not os.path.isfile(os.path.join(project_root, entry)):
         print(f"Ошибка: Не найден точка входа: {os.path.join(project_root, entry)}")
-        return
+        raise SystemExit(1)
 
     # Перед сборкой освобождаем dist/AeroOpt. Именно здесь раньше падало
     # с WinError 5 (exe занят) и WinError 3 (папку уже стёрли вручную,
@@ -252,7 +253,7 @@ def build():
         if not _prepare_dist(project_root):
             print("\nОшибка: Сборка прервана: не удалось освободить dist/AeroOpt.")
             print("   dist/AeroOpt остался нетронутым — ничего не сломано.\n")
-            return
+            raise SystemExit(1)
         # Кэш PyInstaller тоже может быть занят — чистим, но не фатально.
         _rmtree_force(os.path.join(project_root, "build", "AeroOpt"),
                       attempts=2, delay=0.3)
@@ -276,6 +277,7 @@ def build():
         sys.executable, "-m", "PyInstaller",
         "--name=AeroOpt",
         "--windowed",
+        "--exclude-module=PyQt6", "--exclude-module=PySide6", "--exclude-module=PySide2",
         "--clean",
         "--noconfirm",  # перезаписывать dist/AeroOpt без вопроса
         f"--paths={project_root}",
@@ -383,7 +385,7 @@ def build():
         print("\nОшибка: PyInstaller завершился без ошибки, но " + exe_path +
               " не появился.")
         print("   Пришлите build_log.txt.\n")
-        return
+        raise SystemExit(1)
 
     if proc.returncode == 0:
         print("\n" + "=" * 60)
@@ -395,6 +397,7 @@ def build():
         print("\nОшибка: Сборка не удалась. Настоящая причина — выше и в build_log.txt.")
         print("   Ищите строки с 'ERROR', 'Traceback', 'Unable to find'.")
         print("   Пришлите последние ~40 строк build_log.txt.\n")
+        raise SystemExit(1)
 
 if __name__ == "__main__":
     build()

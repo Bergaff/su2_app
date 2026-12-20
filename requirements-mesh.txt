@@ -1,0 +1,4 @@
+gmsh
+tetgen
+trimesh
+manifold3d

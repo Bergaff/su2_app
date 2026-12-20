@@ -34,3 +34,4 @@ official_cases/meshes/
 # Local public pin fetched by build_exe.py
 license_client/ed25519.pub
 *.jwk
+build_prepare.log

@@ -1,0 +1,10 @@
+-r requirements-license.txt
+-r requirements-office.txt
+PyInstaller>=6
+PyQt5>=5.15
+pyvista>=0.49
+pyvistaqt
+numpy
+scipy
+matplotlib
+psutil
