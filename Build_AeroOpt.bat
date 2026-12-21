@@ -7,8 +7,16 @@ set "PYTHONUTF8=1"
 set "PY=build\exe-env\Scripts\python.exe"
 "%PY%" -c "import sys" >nul 2>&1
 if not errorlevel 1 goto build
+where py >nul 2>&1
+if errorlevel 1 goto python
+py -3.12 -c "import sys" >nul 2>&1
+if errorlevel 1 goto python
 py -3.12 -m venv build\exe-env
-if errorlevel 1 python -m venv build\exe-env
+if not errorlevel 1 goto build
+:python
+where python >nul 2>&1
+if errorlevel 1 goto fail
+python -m venv build\exe-env
 if errorlevel 1 goto fail
 :build
 "%PY%" build_exe.py --with-mesh %*

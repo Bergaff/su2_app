@@ -508,7 +508,7 @@ class Su2ConfigDialog(QDialog):
         button.setAccessibleName("Справка · " + name)
         button.setToolTip(button.accessibleName())
         button.setStyleSheet("QPushButton {border-radius:9px; padding:0; color:white; background:#10736b; font:bold 13px Georgia}")
-        box.setStyleSheet("QGroupBox {margin-top:20px} QGroupBox::title {subcontrol-origin:margin; left:22px}")
+        box.setStyleSheet("QGroupBox {margin-top:20px} QGroupBox::title {subcontrol-origin:margin; subcontrol-position:top left; padding:2px 4px 2px 26px}")
 
         def show():
             notes = [f"{label} ({key})\n{tip}" for group, key, label, _, _, _, tip in PARAMS if group == name]

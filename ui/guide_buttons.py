@@ -7,6 +7,8 @@ from ui.studio import text
 
 def info_button(parent):
     # A plain i in a circle also works on systems without the U+24D8 glyph.
+    if isinstance(parent, QGroupBox):
+        parent.setProperty("guideTitle", True)
     button = QToolButton(parent)
     button.setObjectName('guideInfo')
     button.setText('i')

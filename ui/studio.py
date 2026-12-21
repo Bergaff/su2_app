@@ -370,7 +370,23 @@ def theme(w, dark):
             width:0px;height:0px;image:none;background:none;border:none}}
         QScrollBar::add-page, QScrollBar::sub-page {{background:transparent;border:none}}
     """
-    w.setStyleSheet(w.base_style + f"""
+    w.setStyleSheet(f"""
+        QTreeWidget, QGroupBox, QLabel, QPushButton, QTableWidget, QHeaderView::section, QTabBar::tab {{
+            font-family:"Segoe UI",sans-serif; font-size:11px}}
+        QSplitter::handle {{background:{bg}}}
+        QSplitter::handle:hover {{background:{accent}}}
+        QStatusBar::item {{border:none}}
+        QTableWidget {{gridline-color:{edge}}}
+        QHeaderView::section {{padding:4px; font-weight:bold}}
+        QTabBar::tab {{padding:6px 12px; margin-right:2px; border-top-left-radius:4px; border-top-right-radius:4px}}
+        QMenuBar::item {{padding:6px 7px; background:transparent}}
+        QMenuBar QToolButton {{padding:1px; border:none}}
+        QGroupBox {{margin-top:20px; font-weight:bold}}
+        QGroupBox::title {{subcontrol-origin:margin; subcontrol-position:top left; padding:2px 4px; color:{accent}}}
+        QGroupBox[guideTitle="true"]::title {{padding-left:26px}}
+        QPushButton {{padding:5px 10px}}
+        QPushButton:disabled {{background:{soft};color:{"#afbfce" if dark else "#5c7082"};border:1px solid {edge}}}
+        QPushButton:pressed {{background:{selected}}}
         QMainWindow, QDialog, QStatusBar, QSplitter, QScrollArea, QTabWidget::pane {{background:{bg}; color:{ink}}}
         QWidget {{color:{ink}; selection-background-color:#157b73; selection-color:white}}
         QFrame#commands, QFrame#sceneBar, QFrame#invitation, QMenuBar, QMenu, QTreeWidget,
@@ -380,27 +396,29 @@ def theme(w, dark):
             background:{selected}; color:{ink}}}
         QTreeWidget::item {{padding:4px 1px; border-radius:3px}}
         QTreeWidget::item:selected {{background:{selected};color:{accent}}}
-        QGroupBox::title {{color:{accent}; left:20px}}
         QLabel, QCheckBox, QRadioButton {{color:{ink}}}
         QHeaderView::section, QTabBar::tab, QWidget#inspectorTitle {{background:{soft};color:{ink};border:1px solid {edge}}}
         QTabBar::tab:selected {{color:{accent}; background:{card};border-top:2px solid {accent}}}
         QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit {{
             color:{ink}; background:{card};border:1px solid {edge};border-radius:4px;padding:3px}}
-        QComboBox {{color:{ink};background-color:{card}}}
+        QComboBox {{color:{ink};background-color:{card};border:1px solid {edge};border-radius:4px;padding:3px}}
         QAbstractSpinBox:disabled {{background:{soft};color:#8190a0}}
         QAbstractSpinBox:hover {{border-color:{accent}}}
         QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus {{border:1px solid {accent}}}
         QPushButton {{background:{soft}; color:{ink};border:1px solid {edge};border-radius:4px}}
         QPushButton:hover {{background:{selected};border-color:{accent}}}
-        QToolButton {{padding:5px; background:transparent; color:{ink}; border-radius:4px;font-size:12px}}
+        QToolButton {{padding:5px; border:0px; background:transparent; color:{ink}; border-radius:4px;font-size:12px}}
         QToolButton::menu-indicator {{width:0}}
-        QToolButton[stage] {{border-radius:7px; padding:4px 5px; font-weight:600; border:1px solid transparent}}
-        QToolButton[stage="waiting"] {{background:{soft};color:{"#afbfce" if dark else "#5c7082"}}}
+        QToolButton[stage], QToolButton#buildMesh, QToolButton#run {{min-height:22px;border-radius:7px; padding:4px 5px; font-weight:600; border:1px solid transparent}}
+        QToolButton[stage="waiting"], QToolButton#buildMesh:disabled, QToolButton#run:disabled {{background:{soft};color:{"#afbfce" if dark else "#5c7082"}}}
         QToolButton[stage="ready"] {{background:{selected};color:{accent}}}
         QToolButton[stage]:hover, QToolButton[stage]:focus {{border-color:{accent};color:{accent}}}
         QToolButton[stage="active"] {{background:#08776c;color:white}}
         QToolButton[stage="active"]:hover {{background:#09635a;color:white}}
         QToolButton[stage]:pressed {{background:#064f4a;color:white}}
+        QToolButton#buildMesh:enabled {{background:{selected};color:{accent}}}
+        QToolButton#buildMesh:enabled:hover, QToolButton#buildMesh:enabled:focus {{border-color:{accent}}}
+        QToolButton#buildMesh:enabled:pressed {{background:#064f4a;color:white}}
         QPushButton#primary, QToolButton#run:enabled {{background:#08776c;color:white}}
         QToolButton:disabled {{color:#8393a2}}
         QFrame#invitation {{background:{selected}}}
@@ -457,7 +475,6 @@ def install(w, view):
     w.theme_action.setChecked(w.navigation.settings.value('darkMode',False,type=bool))
     w.theme_action.toggled.connect(lambda dark: theme(w,dark))
     offer(w)
-    w.base_style = w.styleSheet()
     w.label_styles = [(obj,obj.styleSheet()) for obj in w.findChildren(QLabel)
                       if obj.styleSheet() and 'background' not in obj.styleSheet()]
     theme(w,w.theme_action.isChecked())

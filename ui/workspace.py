@@ -319,6 +319,7 @@ def toolbar(w,layout):
     w.panel_button=button('☰',lambda:studio.toggle_inspector(w),tip='Показать или скрыть настройки')
     w.save_button = save = QToolButton(w.menuBar())
     save.setAutoRaise(True)
+    save.setFixedSize(24,22)
     save.setIcon(w.style().standardIcon(QStyle.SP_DialogSaveButton))
     save.setToolTip('Сохранить · ПКМ — сохранить как…')
     save.setAccessibleName(tr('Сохранить проект'))
@@ -352,6 +353,7 @@ def toolbar(w,layout):
     stage('Решатель',lambda: navigate(w,w.item_solver))
     row.addSpacing(5)
     w.build_now=button('Построить',w.make_mesh_from_bodies)
+    w.build_now.setObjectName("buildMesh")
     w.ribbon_btn_mesh=w.build_now
     w.ribbon_btn_run=button('▶  Запуск',w.start_calculation)
     w.ribbon_btn_run.setObjectName('run')
@@ -451,9 +453,9 @@ def install(w):
     for field in w.fuselage_fields:
         field.valueChanged.connect(lambda _:sync_fuselage(w))
     sync_fuselage(w)
-    studio.install(w,view)
     from ui import guide_buttons
     guide_buttons.install(w)
+    studio.install(w,view)
     translate_window(w)
 
 

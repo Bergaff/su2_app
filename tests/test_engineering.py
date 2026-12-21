@@ -166,6 +166,7 @@ class Tests(unittest.TestCase):
             for group in groups:
                 button = group.findChild(QToolButton, 'guideInfo', Qt.FindDirectChildrenOnly)
                 self.assertIsNotNone(button, group.title())
+                self.assertTrue(group.property("guideTitle"), group.title())
                 button.menu().aboutToShow.emit()
                 choices = button.menu().actions()
                 self.assertTrue(choices, group.title())
@@ -273,6 +274,10 @@ class Tests(unittest.TestCase):
             self.assertLessEqual(w.width(),960)
             self.assertIs(w.tree.currentItem(), w.item_components)
             self.assertFalse(w.build_now.isEnabled())
+            self.assertEqual(w.steps[0].height(), w.build_now.height())
+            menu = w.menuBar()
+            first = menu.actionGeometry(menu.actions()[0])
+            self.assertLessEqual(abs(first.center().y() - menu.rect().center().y()), 1)
             self.assertEqual([b.property("stage") for b in w.steps], ["active"] + ["waiting"]*3)
             for box in w.findChildren((QDoubleSpinBox, QSpinBox)):
                 self.assertEqual(box.buttonSymbols(), QAbstractSpinBox.NoButtons)
@@ -340,6 +345,10 @@ class Tests(unittest.TestCase):
             w.tree.setCurrentItem(w.item_rules)
             w.theme_action.trigger()
             self.assertTrue(prefs.value("darkMode",type=bool))
+            app.processEvents()
+            for area in (w.bodies_table, w.log_text):
+                self.assertEqual(area.palette().base().color().name(), "#1c2938")
+            self.assertEqual(w.build_now.palette().button().color().name(), "#27384b")
             w.theme_action.trigger()
             actor = Mock()
             w.bodies = [dict(name="example.stl",role="wing",visible=True,actor=actor)]

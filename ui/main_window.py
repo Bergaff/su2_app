@@ -514,62 +514,6 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1560,screen.width()-18),min(960,screen.height()-58))
         self.move(screen.center()-self.rect().center())
-        self.setStyleSheet("""
-            QMainWindow { background-color: #F2F3F5; }
-            QTreeWidget {
-                background-color: #FBFBFC; border: 1px solid #C3CBD5;
-                font-family: Segoe UI, sans-serif; font-size: 11px;
-            }
-            QTreeWidget::item { padding: 4px; }
-            QTreeWidget::item:selected { background-color: #D9DDE2; color: #1A1A1A; }
-            QStackedWidget { background-color: #FBFBFC; border: 1px solid #C3CBD5; }
-            QGroupBox {
-                border: 1px solid #D1D9E0; margin-top: 15px;
-                font-family: Segoe UI, sans-serif; font-size: 11px;
-                font-weight: bold; background-color: #FAFAFB;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin; left: 10px; padding: 0 5px 0 5px;
-                color: #2c4257;
-            }
-            QLabel { font-family: Segoe UI, sans-serif; font-size: 11px; color: #2c4257; }
-            QPushButton {
-                background-color: #ECEEF1; border: 1px solid #B0B9C5;
-                padding: 5px 12px;
-                font-family: Segoe UI, sans-serif; font-size: 11px; color: #1a2d37;
-            }
-            QPushButton:hover { background-color: #E2E5E9; border-color: #2E5A78; }
-            QPushButton:pressed { background-color: #D2D7DC; border-color: #26485F; }
-            QPushButton:disabled {
-                /* Контраст текста к фону держим не ниже 4.5:1 (WCAG AA):
-                   прежний #94A3B8 по #E2E5E9 давал 2.03:1 — надпись на
-                   отключённой кнопке было не разобрать. */
-                background-color: #E9EBEE !important;
-                border-color: #C3CBD5 !important;
-                color: #5C6B7A !important;
-            }
-            QTableWidget {
-                background-color: #FBFBFC; border: 1px solid #C3CBD5;
-                gridline-color: #E6E8EB; font-family: Segoe UI, sans-serif;
-                font-size: 11px;
-            }
-            QHeaderView::section {
-                background-color: #E9EBEE; padding: 4px; border: 1px solid #C3CBD5;
-                font-family: Segoe UI, sans-serif; font-size: 11px;
-                font-weight: bold; color: #2c4257;
-            }
-            QTabWidget::pane { border: 1px solid #C3CBD5; background-color: #FBFBFC; }
-            QTabBar::tab {
-                background-color: #E5E7EA; border: 1px solid #B0B9C5;
-                border-bottom-color: none; border-top-left-radius: 4px;
-                border-top-right-radius: 4px; padding: 6px 14px; margin-right: 2px;
-                font-family: Segoe UI, sans-serif; font-size: 11px; color: #2c4257;
-            }
-            QTabBar::tab:selected {
-                background-color: #FBFBFC; border-bottom-color: #FBFBFC; font-weight: bold;
-            }
-        """)
-
         # Перенос подписей на кнопках в окне и диалогах.
         _app = QApplication.instance()
         if _app is not None:
