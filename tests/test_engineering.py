@@ -91,7 +91,8 @@ class Tests(unittest.TestCase):
             w.calculate_reference_data = Mock(return_value=(1, 12, .25, 0, 0))
             w._launch_session_runner = Mock()
             # Фрагмент файла для проверки маркеров. Решатель не запускаем.
-            base = ("% mesh\n" * 800 + "MARKER_TAG= airfoil\nMARKER_ELEMS= 1\n"
+            base = ("% mesh\n" * 800 + "NPOIN= 2\n0 0 0 0\n1 1 1 1\n"
+                    "MARKER_TAG= airfoil\nMARKER_ELEMS= 1\n"
                     "MARKER_TAG= farfield\nMARKER_ELEMS= 1\n")
             for planes in ([], ["xz"]):
                 with self.subTest(planes=planes):
@@ -118,7 +119,7 @@ class Tests(unittest.TestCase):
                     self.assertIn("fallback", w.log_text.toPlainText())
             critical.assert_not_called()
             warning.assert_not_called()
-            for bad in (base.replace("airfoil", "other"), None):
+            for bad in (base, base.replace("airfoil", "other")+"MARKER_TAG= symmetry_xz\nMARKER_ELEMS= 1\n", None):
                 if bad is None:
                     mesh.unlink()
                 else:
@@ -128,7 +129,7 @@ class Tests(unittest.TestCase):
                 w.start_calculation()
                 w._launch_session_runner.assert_not_called()
                 self.assertFalse(w.mesh_ready)
-            self.assertEqual(critical.call_count, 2)
+            self.assertEqual(critical.call_count, 3)
             w.project_saved = True
             w.close()
 

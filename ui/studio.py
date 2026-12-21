@@ -350,8 +350,7 @@ def set_edges(w, checked):
     w.plotter.render()
 
 
-def theme(w, dark):
-    w.navigation.settings.setValue('darkMode', dark)
+def theme_styles(dark):
     bg, card, edge, ink, soft, selected, accent = (
         ('#131d29','#1c2938','#384c61','#deebf3','#27384b','#244f57','#5ce1c3') if dark else
         ('#eef3f6','#ffffff','#d6e1e8','#22394b','#f2f6f9','#cfefea','#096c63'))
@@ -370,7 +369,7 @@ def theme(w, dark):
             width:0px;height:0px;image:none;background:none;border:none}}
         QScrollBar::add-page, QScrollBar::sub-page {{background:transparent;border:none}}
     """
-    w.setStyleSheet(f"""
+    css = f"""
         QTreeWidget, QGroupBox, QLabel, QPushButton, QTableWidget, QHeaderView::section, QTabBar::tab {{
             font-family:"Segoe UI",sans-serif; font-size:11px}}
         QSplitter::handle {{background:{bg}}}
@@ -425,7 +424,14 @@ def theme(w, dark):
         {scroll_css}
         QAbstractScrollArea::corner {{background:transparent}}
         QToolTip {{color:{ink};background:{card};border:1px solid {edge}}}
-    """)
+    """
+    return css, scroll_css, ink, accent, soft
+
+
+def theme(w, dark):
+    w.navigation.settings.setValue('darkMode', dark)
+    css, scroll_css, ink, accent, soft = theme_styles(dark)
+    w.setStyleSheet(css)
     from PyQt5 import sip
     for label, style in w.label_styles:
         if sip.isdeleted(label):

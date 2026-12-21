@@ -667,6 +667,9 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
         for _pl, _tris in symmetry_tris.items():
             _audit(_tris, "symmetry_" + str(_pl))
 
+    for plane in symmetry_planes:
+        if not symmetry_tris.get(plane):
+            raise RuntimeError(f"Нет граничных граней на плоскости {plane.upper()}.")
     # === ИСПРАВЛЕНИЕ #1: жёсткая защита от пустого маркера airfoil ===
     if len(airfoil_tris) == 0:
         raise RuntimeError(
@@ -722,7 +725,7 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
                 # маркерах — это нарушение формата: SU2 получает одни и те
                 # же элементы дважды. config.cfg генерируется этим же
                 # приложением каждый расчёт, поэтому старое имя не нужно.
-                f.write(f"MARKER_TAG= symmetry_{plane}\n")
+                f.write(f"MARKER_TAG= symmetry_{plane.split(':')[0]}\n")
                 f.write(f"MARKER_ELEMS= {len(tris)}\n")
                 for line in tris:
                     f.write(f"{line}\n")
@@ -803,6 +806,35 @@ def _dense_body_cloud(body_meshes, spacing, cap=600000):
                          axis=0)
     except Exception:
         return None
+
+
+def _clip_half(grid, plane):
+    """Keep the positive half-space, including the actual plane of symmetry."""
+    name, _, offset = plane.partition(":")
+    axis = {"xz": 1, "xy": 2, "yz": 0}.get(name)
+    if axis is None:
+        raise ValueError(f"Неизвестная плоскость {plane}")
+    cut = float(offset or 0)
+    coords = np.asarray(grid.points, dtype=np.float64).copy()
+    distance = coords[:, axis] - cut
+    if not np.isfinite(cut) or not (distance.min() < 0 < distance.max()):
+        raise ValueError(f"{plane.upper()} не пересекает расчётную область.")
+    # Snap numerical noise on the centreline instead of cutting through
+    # a layer of tiny tetrahedra a fixed distance from the requested plane.
+    eps = min(1e-5, np.ptp(distance) * 1e-7)
+    coords[np.abs(distance) <= eps, axis] = cut
+    source = grid.copy(deep=False)
+    source.points = coords
+    normal = np.eye(3)[axis]
+    clipped = source.clip(normal=normal, origin=normal*cut, invert=False)
+    # A cut creates wedges. Dropping those cells would open the wall.
+    result = clipped.triangulate()
+    if result.n_cells < 10 or not np.all(result.celltypes == pv.CellType.TETRA):
+        raise ValueError(f"Не удалось получить тетраэдры на срезе {plane.upper()}.")
+    pos = result.points[:, axis]
+    if abs(float(pos.min())-cut) > eps or pos.max() <= cut:
+        raise ValueError(f"Граница сетки не совпадает с {plane.upper()}.")
+    return result
 
 
 def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=None,
@@ -1424,73 +1456,15 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
         # считался весь самолёт, а MARKER_SYM оставался пустым. Резка
         # вдвое уменьшает число ячеек и даёт ровную грань на плоскости,
         # из которой дальше собирается маркер симметрии.
-        _SYM_AXES = {"xz": ("y", (0.0, 1.0, 0.0)),
-                     "xy": ("z", (0.0, 0.0, 1.0)),
-                     "yz": ("x", (1.0, 0.0, 0.0))}
         for plane in symmetry_planes:
-            spec = _SYM_AXES.get(plane)
-            if spec is None:
-                print(f"   Симметрия {plane!r}: плоскость со смещением, "
-                      "резка не выполняется")
-                continue
-            axis, normal = spec
+            check_cancel()
             n_before = grid.n_cells
-            # Плоскость реза сдвигается на 1e-5 м от нуля (в сторону
-            # сохраняемой половины). Узлы поверхности тел стоят РОВНО на
-            # y=0 (хребтовые точки фюзеляжа, симметричные лофты): плоскость,
-            # проходящая через узел, рождает при резке тетраэдры почти
-            # нулевого объёма (замер: 79 шт. на этом самолёте). Их нельзя
-            # ни оставить (нулевые контрольные объёмы => NaN у SU2), ни
-            # удалить (внутренняя пустота, стены которой уходят в маркер
-            # airfoil ложной стенкой). Сдвиг на 10 мкм снимает саму причину:
-            # узлы строго по одну сторону, резка не «зачёсывает» их.
-            # Маркер симметрии и признак «грань на плоскости» имеют допуск
-            # ~1e-4 м, так что срез на 1e-5 м они по-прежнему видят.
-            _ax_i = {"x": 0, "y": 1, "z": 2}[axis]
-            _eps_off = np.zeros(3)
-            _eps_off[_ax_i] = 1e-5
             try:
-                clipped = grid.clip(normal=normal,
-                                    origin=tuple(float(v) for v in _eps_off),
-                                    invert=False)
-            except Exception as e:
-                print(f"   Симметрия {plane}: резка не удалась ({e}), "
-                      "сетка оставлена полной")
-                continue
-            if not isinstance(clipped, pv.UnstructuredGrid):
-                clipped = pv.UnstructuredGrid(clipped)
-            # clip() режет тетраэдры плоскостью и на срезе получает призмы
-            # (тип ячейки 13). Дальше код собирает сетку через
-            # extract_cells(grid, cell_type=10), то есть берёт только
-            # тетраэдры — призмы молча терялись, и вдоль плоскости
-            # симметрии в сетке оставались дыры. SU2 на такой сетке
-            # расходился к ~170-й итерации. Разбиваем всё на тетраэдры.
-            try:
-                import vtk as _vtk
-                _f = _vtk.vtkDataSetTriangleFilter()
-                _f.SetInputData(clipped)
-                _f.SetTetrahedraOnly(1)
-                _f.Update()
-                _t = pv.UnstructuredGrid(_f.GetOutput())
-                if _t.n_cells > 0:
-                    _n_before_tet = clipped.n_cells
-                    clipped = _t
-                    if _t.n_cells != _n_before_tet:
-                        print(f"   Симметрия {plane}: ячейки на срезе "
-                              f"разбиты на тетраэдры, {_n_before_tet} -> "
-                              f"{_t.n_cells}")
-            except Exception as _e:
-                print(f"   Симметрия {plane}: не удалось разбить призмы на "
-                      f"тетраэдры ({_e}), сетка может содержать дыры")
-            if clipped.n_cells < 10:
-                print(f"   Симметрия {plane}: после резки почти не осталось "
-                      "ячеек, сетка оставлена полной")
-                continue
-            grid = clipped
-            print(f"   Симметрия {plane.upper()}: срезано по {axis}=0, "
-                  f"ячеек {n_before} -> {grid.n_cells} "
-                  f"({100.0 * grid.n_cells / max(n_before, 1):.0f}%)")
-        # =================================================================
+                grid = _clip_half(grid, plane)
+            except Exception as exc:
+                return False, f"Ошибка среза {plane.upper()}: {exc}"
+            say(f"Симметрия {plane.upper()}: тетраэдров {n_before} → {grid.n_cells} "
+                f"({100.0 * grid.n_cells / n_before:.0f}%).")
 
         report(75, "Поиск вырожденных элементов")
 
@@ -1649,7 +1623,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
         # тела проверяется на замкнутость: каждое ребро грани тела обязано
         # иметь соседа среди граней тела ИЛИ граней, лежащих в плоскости
         # реза. Дыра — сигнал, что резку через это тело делать нельзя:
-        # сетка перестраивается целиком без симметрии (см. проверку
+        # построение останавливается с объяснением (см. проверку
         # после сборки).
         # Пересчёт после схлопывания; остаточно вырожденные удаляются
         # как прежде (их пустоты ловит защита на стадии маркеров).
@@ -1774,18 +1748,9 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             except Exception:
                 _holes, _nbody = 0, 0
             if _holes:
-                say("Внимание: тело касается плоскости симметрии по ребру "
-                    "(зеркальная полу-модель или модель с острым бортом): "
-                    "резка по этой плоскости оставила %d щелей в стенке "
-                    "тела. Строю полную сетку без симметрии — коэффициенты "
-                    "это не меняет, только тетраэдров будет вдвое больше."
-                    % _holes)
-                return generate_mesh_impl(
-                    stl_paths, quality_text=quality_text,
-                    progress_cb=progress_cb, cancel_cb=cancel_cb,
-                    use_symmetry=False, symmetry_planes=[],
-                    log_cb=log_cb, domain=domain)
-
+                return False, (f"На срезе {', '.join(symmetry_planes)} обнаружены "
+                               f"щели в стенке ({_holes}). Проверьте геометрию и положение "
+                               "плоскости или измените качество сетки.")
 
         check_cancel()
         report(84, "Очистка висячих точек")
@@ -1896,18 +1861,8 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                       h_near=h_near)
             # ============================================================
         except RuntimeError as e:
-            # Симметричная сборка дала дефектную стенку (щели у пинча,
-            # нулевые грани у XZ-среза и т.п.) — перестраиваем БЕЗ
-            # симметрии, как это уже делается для щелей. Замер: M6,
-            # XZ-срез сквозь прижатое к плоскости зеркало — иначе «0
-            # успешных, 1 с ошибкой».
             if symmetry_planes:
-                say("Внимание: сетка с симметрией отвергнута: %s" % e)
-                say("Перестраиваю без симметрии (дольше, но надёжно)...")
-                return generate_mesh_impl(stl_paths, quality_text,
-                                          use_symmetry=False,
-                                          symmetry_planes=[],
-                                          log_cb=log_cb, domain=domain)
+                return False, f"Сетка с симметрией {', '.join(symmetry_planes)} отвергнута: {e}"
             return False, str(e)
 
         if os.path.exists(su2_path):

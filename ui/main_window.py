@@ -2800,7 +2800,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
         # Резка выполняется при генерации сетки, поэтому уже построенная
         # сетка плоскости не знает: считалась бы полная модель.
-        if getattr(self, "mesh_ready", False):
+        if self.mesh_ready or self._meshing:
             self.invalidate_mesh("добавлена плоскость симметрии")
 
     def _remove_symmetry_plane(self, axis: str):
@@ -2818,7 +2818,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._update_symmetry_3d()
         self._apply_symmetry_view()
         self.log_text.append(f"Удалена плоскость {axis.upper()}")
-        if getattr(self, "mesh_ready", False):
+        if self.mesh_ready or self._meshing:
             self.invalidate_mesh("удалена плоскость симметрии")
 
     def _rebuild_symmetry_list(self):
@@ -2837,9 +2837,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             else:
                 lbl_text = f"  • {axis}  (через начало координат)"
             lbl = _L(lbl_text)
-            lbl.setStyleSheet("color: #1A1A1A;")
-            row.addWidget(lbl)
-            row.addStretch()
+            lbl.setWordWrap(True)
+            lbl.setObjectName("symmetryLabel")
+            coord = MainWindow._SYM_VIEW_AXIS[p["axis"]].upper()
+            lbl.setToolTip(f"Расчётная область: {coord} ≥ {offset:g} м. Кнопка справа меняет только вид модели.")
+            row.addWidget(lbl, 1)
             state = int(p.get("view", 0) or 0)
             letter = MainWindow._SYM_VIEW_AXIS.get(p["axis"], "")
             btn_view = _PB(self.symmetry_view_label(p["axis"], state))
@@ -3552,11 +3554,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         planes_to_restore = data.get("symmetry_planes")
         if hasattr(self, "_symmetry_planes"):
             self._symmetry_planes = []  # очищаем актёров
-            for ax in planes_to_restore or []:
+            for spec in planes_to_restore or []:
+                ax, _, offset = str(spec).partition(":")
                 if ax in ("xy", "xz", "yz") and \
                         not any(p["axis"] == ax for p in self._symmetry_planes):
                     self._symmetry_planes.append(
-                        {"axis": ax, "enabled": True, "actor": None})
+                        {"axis": ax, "enabled": True, "actor": None, "offset": float(offset or 0)})
             self._rebuild_symmetry_list()
             self._update_symmetry_3d()
         if "use_ramp_aoa" in data and hasattr(self, "chk_use_ramp_aoa"):
@@ -5081,6 +5084,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return False, f"Не удалось прочитать mesh.su2: {e}"
         airfoil_elems = None
         farfield_elems = None
+        symmetry = {}
         for i, line in enumerate(lines):
             if line.startswith("MARKER_TAG="):
                 tag = line.split("=", 1)[1].strip()
@@ -5093,6 +5097,34 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                         airfoil_elems = elems
                     elif tag == "farfield":
                         farfield_elems = elems
+                    elif tag.startswith("symmetry_"):
+                        symmetry[tag] = elems
+        planes = self.get_symmetry_planes()
+        expected = {"symmetry_"+spec.split(":")[0] for spec in planes}
+        if set(symmetry) != expected or any(n <= 0 for n in symmetry.values()):
+            return False, ("Границы симметрии не соответствуют модели. Ожидались: "
+                           + (", ".join(sorted(expected)) or "полная область")
+                           + ". В сетке: " + (str(symmetry) if symmetry else "нет симметрии")
+                           + ". Постройте сетку заново.")
+        if planes:
+            # A tag alone does not prove that the file is a half-domain.
+            try:
+                i = next(i for i, line in enumerate(lines) if line.startswith("NPOIN="))
+                count = int(lines[i].split("=")[1].split()[0])
+                for spec in planes:
+                    axis, _, value = spec.partition(":")
+                    coord = MainWindow._SYM_VIEW_AXIS[axis]
+                    col = "xyz".index(coord)
+                    cut = float(value or 0)
+                    positions = np.fromiter((float(lines[j].split()[col])
+                                             for j in range(i+1, i+1+count)), float, count=count)
+                    tol = max(1e-9, 1e-7 * float(np.ptp(positions)))
+                    if (not np.isfinite(positions).all() or abs(positions.min()-cut) > tol
+                            or positions.max() <= cut):
+                        return False, (f"Сетка не соответствует срезу {axis.upper()}. "
+                                       f"Ожидалась область {coord.upper()} ≥ {cut:g} м.")
+            except (StopIteration, IndexError, ValueError, KeyError):
+                return False, "Не удалось проверить координаты узлов на срезе симметрии."
         if airfoil_elems is None:
             return False, "В mesh.su2 нет маркера airfoil."
         if farfield_elems is None:
@@ -5106,7 +5138,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                            "попадает в фоновую сетку (включите 'Точная' качество).")
         if farfield_elems <= 0:
             return False, "Маркер farfield есть, но в нём 0 граничных элементов."
-        return True, f"Сетка OK: airfoil={airfoil_elems}, farfield={farfield_elems}"
+        details = "".join(f", {tag}={count}" for tag, count in symmetry.items())
+        return True, f"Сетка OK: airfoil={airfoil_elems}, farfield={farfield_elems}{details}"
 
     def _ensure_mesh_ready(self):
         if self._meshing:
@@ -5224,6 +5257,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # добавлена: отдельной галочки больше нет.
         sym_planes_for_mesh = list(self.get_symmetry_planes())
         use_sym_for_mesh = bool(sym_planes_for_mesh)
+        if use_sym_for_mesh:
+            self.log_text.append("Плоскости для построения сетки: " + ", ".join(sym_planes_for_mesh).upper())
         self._mesh_worker = MeshWorker(
             stl_paths, quality, parent=self, use_symmetry=use_sym_for_mesh,
             symmetry_planes=sym_planes_for_mesh, domain=self.domain_options())
@@ -5334,6 +5369,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 # T1-визуал: перерисовать плоскости симметрии после очистки
                 if hasattr(self, "_symmetry_planes") and self._symmetry_planes:
                     self._update_symmetry_3d()
+                    self._apply_symmetry_view()
                 # КАМЕРУ НЕ СБРАСЫВАЕМ
             except Exception as e:
                 self.log_text.append(f"Внимание: Ошибка визуализации: {e}")
@@ -5684,7 +5720,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # === Флаги симметрии / RAMP / турбомодель =========================
         # Источник истины для симметрии — список плоскостей из 3D-инструмента.
         # Галочки нет: симметрия включена, если добавлена плоскость.
-        symmetry_planes_now = list(self.get_symmetry_planes())
+        symmetry_planes_now = self.get_symmetry_plane_axes()
         use_symmetry_now = bool(symmetry_planes_now)
         use_ramp_aoa_now = bool(
             getattr(self, "chk_use_ramp_aoa", None)
@@ -6163,7 +6199,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                        self.combo_mesh_quality.currentText(),
                                        parent=self,
                                        domain=self.domain_options(),
-                                       symmetry_planes=self.get_symmetry_plane_axes())
+                                       symmetry_planes=self.get_symmetry_planes())
         self._connect_mesh_log(self._mesh_worker)
         self._mesh_worker.progress_signal.connect(
             lambda p, s: self.statusBar().showMessage(f"Опт. сетка: {s} ({p}%)", 2000))

@@ -1974,23 +1974,17 @@ def _contrast(a, b):
     return (hi + 0.05) / (lo + 0.05)
 
 
-_qss = _src[_src.index("QPushButton {"):_src.index("QTableWidget {")]
-_dis = _qss[_qss.index("QPushButton:disabled"):]
-# Важно: «color:» матчится и внутри «background-color:», поэтому
-# у свойства цвета текста стоит отрицательный просмотр назад.
-_FG = r"(?<!-)color:\s*(#[0-9A-Fa-f]{6})"
-_BG = r"background-color:\s*(#[0-9A-Fa-f]{6})"
-_dis_fg = _re.search(_FG, _dis).group(1)
-_dis_bg = _re.search(_BG, _dis).group(1)
-_r = _contrast(_dis_fg, _dis_bg)
-check("текст отключённой кнопки читается (>=4.5:1)", _r >= 4.5,
-      "%.2f:1 (%s на %s)" % (_r, _dis_fg, _dis_bg))
-_btn = _qss[:_qss.index("QPushButton:hover")]
-_b_fg = _re.search(_FG, _btn).group(1)
-_b_bg = _re.search(_BG, _btn).group(1)
-check("текст обычной кнопки читается (>=4.5:1)",
-      _contrast(_b_fg, _b_bg) >= 4.5,
-      "%.2f:1" % _contrast(_b_fg, _b_bg))
+from ui.studio import theme_styles
+
+for dark in (True, False):
+    _qss = theme_styles(dark)[0]
+    for selector in ("QPushButton", "QPushButton:disabled"):
+        rules = _re.findall(_re.escape(selector) + r"\s*\{([^}]*)\}", _qss)
+        props = dict(prop.strip().split(":", 1) for rule in rules
+                     for prop in rule.split(";") if ":" in prop)
+        fg, bg = props["color"], props["background"]
+        check(f"{selector}, dark={dark}: контраст >=4.5:1",
+              _contrast(fg, bg) >= 4.5, "%.2f:1" % _contrast(fg, bg))
 
 print("== панель настроек не меняет ширину ==")
 check("стек страниц не растягивает панель",
@@ -2100,13 +2094,13 @@ check("подсказка требует добавить плоскость д�
       "ДО построения сетки" in _src)
 _gsrc2 = open("mesh/gmsh_generator.py", encoding="utf-8").read()
 check("после резки призмы разбиваются на тетраэдры",
-      "vtkDataSetTriangleFilter" in _gsrc2
-      and "SetTetrahedraOnly(1)" in _gsrc2)
-_i_clip = _gsrc2.index("grid.clip(")
-_i_tet = _gsrc2.index("vtkDataSetTriangleFilter")
+      "clipped.triangulate()" in _gsrc2
+      and "result.celltypes == pv.CellType.TETRA" in _gsrc2)
+_i_clip = _gsrc2.index("source.clip(")
+_i_tet = _gsrc2.index("clipped.triangulate()")
 _i_ext = _gsrc2.index("extract_cells(grid, cell_type=10)", _i_tet)
 check("разбиение стоит после резки и до извлечения тетраэдров",
-      _i_clip < _i_tet < _i_ext,
+      _i_clip < _i_tet < _gsrc2.index("grid = _clip_half(grid, plane)") < _i_ext,
       "clip %d, filter %d, extract %d" % (_i_clip, _i_tet, _i_ext))
 
 print("== маркер симметрии не съедает стенку самолёта ==")
