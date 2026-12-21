@@ -1634,7 +1634,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.doe_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.doe_table.setSelectionMode(QTableWidget.ExtendedSelection)
         doe_lay.addWidget(self.doe_table)
-        doe_btns = QHBoxLayout()
+        doe_btns = QGridLayout()
+        doe_btns.setSpacing(6)
         btn_doe_from_current = QPushButton("Из текущих параметров")
         btn_doe_from_current.setToolTip(
             "Добавить строку со значениями из генератора крыла.")
@@ -1651,12 +1652,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "факторный план, варьирование по одному параметру или "
             "латинский гиперкуб.")
         btn_doe_grid.clicked.connect(self.show_doe_grid_dialog)
-        doe_btns.addWidget(btn_doe_from_current)
-        doe_btns.addWidget(btn_doe_add)
-        doe_btns.addWidget(btn_doe_grid)
-        doe_btns.addWidget(btn_doe_del)
-        doe_btns.addWidget(btn_doe_clear)
-        doe_btns.addStretch()
+        doe_btns.addWidget(btn_doe_from_current, 0, 0, 1, 2)
+        doe_btns.addWidget(btn_doe_add, 1, 0)
+        doe_btns.addWidget(btn_doe_grid, 1, 1)
+        doe_btns.addWidget(btn_doe_del, 2, 0)
+        doe_btns.addWidget(btn_doe_clear, 2, 1)
         doe_lay.addLayout(doe_btns)
         gen_lay = QHBoxLayout()
         gen_lay.addWidget(QLabel("Поколений:"))
@@ -3197,6 +3197,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "bodies": [
                 {"generated_fuselage":b.get("generated_fuselage",False), "pose":b.get("pose"), "name": b["name"], "path": os.path.abspath(b["path"]) if b["path"] else "",
                  "role": b["role"], "material": b.get("material"),
+                 "wing_generated": b.get("wing_generated", False),
                  "visible": b.get("visible", True)}
                 for b in self.bodies
             ],
@@ -3374,6 +3375,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     self.bodies.append({
                         "id": self.next_body_id, "name": item["name"],
                         "material": item.get("material"),
+                        "wing_generated": item.get("wing_generated", False),
                         "generated_fuselage":item.get("generated_fuselage",False),
                         "path": item["path"], "role": role, "pose":item.get("pose") or np.eye(4).tolist(),
                         "visible": item.get("visible", True), "color": color,
@@ -4675,6 +4677,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def generate_wing_mesh_parametric(self, span, chord_root, chord_tip,
                                       silent=False, flap_deflection=0.0):
         try:
+            old_materials = {b["role"]: b.get("material") for b in self.bodies if b.get("wing_generated")}
             for b in self.bodies:
                 if b["role"] in ("wing", "flap", "slat") and b.get("actor"):
                     self.plotter.remove_actor(b["actor"])
@@ -4700,6 +4703,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.bodies.append({
                 "id": self.next_body_id, "name": "generated_wing.stl",
                 "path": wing_path, "role": "wing", "visible": True,
+                "wing_generated": True, "material": old_materials.get("wing"),
                 "color": color, "mesh": wing_mesh, "actor": actor,
             })
             self.next_body_id += 1
@@ -4722,6 +4726,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     self.bodies.append({
                         "id": self.next_body_id, "name": "generated_flaps.stl",
                         "path": flaps_path, "role": "flap", "visible": True,
+                        "wing_generated": True, "material": old_materials.get("flap"),
                         "color": flap_color, "mesh": flaps_mesh, "actor": flap_actor,
                     })
                     self.next_body_id += 1
@@ -4742,6 +4747,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     self.bodies.append({
                         "id": self.next_body_id, "name": "generated_slats.stl",
                         "path": slats_path, "role": "slat", "visible": True,
+                        "wing_generated": True, "material": old_materials.get("slat"),
                         "color": slat_color, "mesh": slats_mesh, "actor": slat_actor,
                     })
                     self.next_body_id += 1
@@ -4771,6 +4777,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.invalidate_mesh("сгенерировано новое крыло")
         except Exception as e:
             self.log_text.append(f"Ошибка генерации крыла: {e}")
+            if silent:
+                raise
 
     def generate_horizontal_stabilizer(self):
         try:
@@ -6090,7 +6098,24 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # =============================================================
     # ОПТИМИЗАЦИЯ
     # =============================================================
+    def _optimization_ready(self):
+        parts = [b for b in self.bodies if b["role"] in ("wing", "flap", "slat")]
+        wings = [b for b in parts if b["role"] == "wing"]
+        if (len(wings) != 1 or not wings[0].get("visible", True)
+                or any(not b.get("wing_generated") or
+                       (b.get("pose") is not None and not np.allclose(b["pose"], np.eye(4)))
+                       for b in parts)):
+            QMessageBox.warning(self, "Оптимизация крыла",
+                "Нужно одно видимое параметрическое крыло без ручного перемещения. "
+                "Оптимизатор не изменяет форму импортированного STL или CAD. "
+                "Сохраните копию проекта, удалите исходное крыло и создайте "
+                "его в разделе «Крыло». Остальные видимые детали участвуют в обдуве.")
+            return False
+        return True
+
     def run_geometric_optimization(self):
+        if not self._optimization_ready():
+            return
         # === T6: проверка лицензии перед оптимизацией ======================
         if self._license is None:
             QMessageBox.warning(self, "Лицензия", "Модуль лицензирования недоступен.")
@@ -6121,6 +6146,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         ref_data = self.calculate_reference_data()
         flight_points = self._get_opt_points()
         self.btn_start_opt.setEnabled(False)
+        self.invalidate_mesh("запущен подбор крыла")
+        self.btn_start_doe.setEnabled(False)
         self._opt_running = True
         self.progress.setVisible(True)
         self.progress.setValue(0)
@@ -6160,6 +6187,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.opt_worker.start()
 
     def _update_geometry_from_opt(self, cand):
+        try:
+            self._apply_opt_wing(cand)
+            self._rebuild_mesh_for_optimization()
+        except Exception as exc:
+            self.log_text.append(f"Ошибка перестроения крыла: {exc}")
+            self.opt_worker.stop()
+
+    def _apply_opt_wing(self, cand):
         self.w_span.setValue(cand['span'])
         self.w_chord_root.setValue(cand['chord_root'])
         self.w_chord_tip.setValue(cand['chord_tip'])
@@ -6178,7 +6213,18 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.slat_slide.setValue(cand['slat_slide'])
         self.generate_wing_mesh_parametric(
             cand['span'], cand['chord_root'], cand['chord_tip'], silent=True)
-        self._rebuild_mesh_for_optimization()
+        self._apply_symmetry_view()
+
+    def _show_best_wing(self, best):
+        try:
+            self._apply_opt_wing(best)
+            self.invalidate_mesh("применён лучший вариант крыла")
+            self.log_text.append(f"Показан лучший вариант. Размах {self.w_span.value():.3f} м, "
+                                 f"хорды {self.w_chord_root.value():.3f} и {self.w_chord_tip.value():.3f} м.")
+            return True
+        except Exception as exc:
+            self.log_text.append(f"Не удалось показать лучший вариант: {exc}")
+            return False
 
     def _rebuild_mesh_for_optimization(self):
         visible = [b for b in self.bodies if b.get("visible", True)]
@@ -6199,6 +6245,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                        self.combo_mesh_quality.currentText(),
                                        parent=self,
                                        domain=self.domain_options(),
+                                       use_symmetry=bool(self.get_symmetry_planes()),
                                        symmetry_planes=self.get_symmetry_planes())
         self._connect_mesh_log(self._mesh_worker)
         self._mesh_worker.progress_signal.connect(
@@ -6218,6 +6265,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self._mesh_worker.wait()
             self._mesh_worker.deleteLater()
             self._mesh_worker = None
+        if ok:
+            ok, msg = self._validate_mesh_file()
         if not ok:
             self.log_text.append(f"Внимание: Опт. сетка не построена: {msg}")
             if self.opt_worker:
@@ -6229,8 +6278,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def optimization_completed(self, best):
         self.btn_start_opt.setEnabled(True)
         self._opt_running = False
+        self.btn_start_doe.setEnabled(True)
         self.progress.setVisible(False)
         if best and 'cl_weighted' in best:
+            if not self._show_best_wing(best):
+                self.lbl_opt_status.setText("Не удалось показать лучший вариант")
+                return
             cl = best['cl_weighted']
             k = best['k_weighted']
             self.lbl_opt_status.setText(f"Готово: Cl={cl:.3f}, K={k:.1f}")
@@ -6476,6 +6529,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
     def run_doe_optimization(self):
         """Старт перебора: инициализирует поколения и запускает первое."""
+        if not self._optimization_ready():
+            return
         self._doe_gen_index = 1
         self._doe_gen_total = max(1, int(self.doe_generations.value()))
         self._doe_best_overall = None
@@ -6515,6 +6570,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.btn_start_doe.setEnabled(False)
         self.btn_start_opt.setEnabled(False)
         if getattr(self, "_doe_gen_index", 1) <= 1:
+            self.invalidate_mesh("запущен перебор крыла")
             self.doe_results.setRowCount(0)
         gen = getattr(self, "_doe_gen_index", 1)
         total = getattr(self, "_doe_gen_total", 1)
@@ -6628,10 +6684,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     f"K={best.get('k_weighted', 0):.1f}")
             self.lbl_doe_status.setText(text)
             self.log_text.append(f"{text}")
-            try:
-                self._update_geometry_from_opt(best)
-            except Exception as e:
-                self.log_text.append(f"Внимание: Не удалось применить лучший вариант: {e}")
+            if not self._show_best_wing(best):
+                self.lbl_doe_status.setText("Не удалось показать лучший вариант")
         else:
             self.lbl_doe_status.setText("Ошибка: Допустимых вариантов не найдено")
         if self.opt_worker:
@@ -7947,6 +8001,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append(f"Внимание: Балансировка: {e}")
             return
         text = format_report(res)
+        solids = []
+        for body in self.bodies:
+            if body.get("material"):
+                mass, _, detail = estimate(body)
+                if mass is not None:
+                    solids.append(f"{body['name']} · {detail} · {mass:.2f} кг")
+        if solids:
+            text += ("\n\nДля сверки с ведомостью масс (сплошное заполнение):\n"
+                     + "\n".join(solids) +
+                     "\nПолости и обшивка отдельно не моделируются. Проверьте масштаб "
+                     "и задайте фактическую массу в таблице для полых деталей.")
         text += ("\n\nМетод: ЦМ — взвешенное среднее по компонентам; "
                  "нейтральная точка — наклон dCm/dCL расчётной поляры "
                  "относительно точки RefData O (0.25 САХ); SM = x_np − "

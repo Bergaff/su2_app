@@ -608,9 +608,9 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
                 _bb0 = _tri_pts.reshape(-1, 3).min(axis=0)
                 _bb1 = _tri_pts.reshape(-1, 3).max(axis=0)
                 raise RuntimeError(
-                    "В маркере airfoil %d грань(ей) площадью %.2f м2 на "
-                    "расстоянии более %.2f м от тела ( bbox X %.1f..%.1f "
-                    "Y %.1f..%.1f Z %.1f..%.1f ). Это стены пустот в "
+                    "В маркере airfoil %d грань(ей) суммарной площадью %.6g м² на "
+                    "расстоянии более %.2f м от тела ( bbox X %.6g..%.6g "
+                    "Y %.6g..%.6g Z %.6g..%.6g ). Это стены пустот в "
                     "объёмной сетке: расчёт по такой сетке даст ложные "
                     "коэффициенты. Сетка отвергнута."
                     % (int(_bad_air.sum()), _area_bad, _tol_air,
@@ -808,6 +808,25 @@ def _dense_body_cloud(body_meshes, spacing, cap=600000):
         return None
 
 
+def _cut_constraints(points, planes):
+    """Bit mask of symmetry planes that must survive an edge collapse."""
+    mask = np.zeros(len(points), dtype=np.uint8)
+    for spec in planes:
+        name, _, value = spec.partition(":")
+        axis = {"yz": 0, "xz": 1, "xy": 2}[name]
+        mask[np.abs(points[:, axis] - float(value or 0)) <= 1e-10] |= 1 << axis
+    return mask
+
+
+def _collapse_target(mask, a, b):
+    # Keep the more constrained endpoint, including intersections of cuts.
+    if mask[a] & mask[b] == mask[b]:
+        return a, b
+    if mask[a] & mask[b] == mask[a]:
+        return b, a
+    return None
+
+
 def _clip_half(grid, plane):
     """Keep the positive half-space, including the actual plane of symmetry."""
     name, _, offset = plane.partition(":")
@@ -823,6 +842,28 @@ def _clip_half(grid, plane):
     # a layer of tiny tetrahedra a fixed distance from the requested plane.
     eps = min(1e-5, np.ptp(distance) * 1e-7)
     coords[np.abs(distance) <= eps, axis] = cut
+    # Resolve near misses BEFORE clipping. A vertex just off the plane
+    # otherwise creates a fan of tiny tets. Limit movement by the local
+    # cell size and reject any change that flattens or inverts a cell.
+    near = np.abs(coords[:, axis] - cut) <= 2e-4
+    if near.any() and np.all(grid.celltypes == pv.CellType.TETRA):
+        cells = grid.cells.reshape(-1, 5)[:, 1:]
+        cells = cells[near[cells].any(axis=1)]
+        trial = coords.copy()
+        trial[near, axis] = cut
+        def det(x):
+            a, b, c, d = x[cells].transpose(1, 0, 2)
+            return np.einsum("ij,ij->i", b-a, np.cross(c-a, d-a))
+        before = det(coords)
+        # Recheck neighbours when only part of a proposed move survives.
+        for _ in range(8):
+            after = det(trial)
+            unsafe = np.abs(after - before) > .05 * np.abs(before)
+            if not unsafe.any():
+                coords = trial
+                break
+            restore = cells[unsafe].ravel()
+            trial[restore, axis] = coords[restore, axis]
     source = grid.copy(deep=False)
     source.points = coords
     normal = np.eye(3)[axis]
@@ -832,6 +873,7 @@ def _clip_half(grid, plane):
     if result.n_cells < 10 or not np.all(result.celltypes == pv.CellType.TETRA):
         raise ValueError(f"Не удалось получить тетраэдры на срезе {plane.upper()}.")
     pos = result.points[:, axis]
+    pos[np.abs(pos-cut) <= eps] = cut
     if abs(float(pos.min())-cut) > eps or pos.max() <= cut:
         raise ValueError(f"Граница сетки не совпадает с {plane.upper()}.")
     return result
@@ -1539,6 +1581,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
         # длиннее 1e-3 м не трогаем (риск сдвига узлов поверхности тела).
         _pairs6 = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
         _collapse_tol = 1e-3
+        constraints = _cut_constraints(all_pts_grid, symmetry_planes)
         _n_collapsed = 0
         for _loops in range(32):
             _p0 = all_pts_grid[tets_arr[:, 0]]
@@ -1557,7 +1600,7 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             ], axis=1)
             _vol = np.abs(_sv)
             _me = _e6.min(axis=1)
-            _sliv = np.where((_vol <= 1e-12) & (_me > 1e-8))[0]
+            _sliv = np.where((_vol <= 1e-12) | (_me <= 1e-8))[0]
             if len(_sliv) == 0:
                 break
             # Все слияния батча решаются по ОДНОМУ снимку tets_arr и
@@ -1580,6 +1623,10 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                 _len, na, nb = best
                 if not np.isfinite(_len) or _len > _collapse_tol:
                     continue
+                target = _collapse_target(constraints, na, nb)
+                if target is None:
+                    continue
+                na, nb = target
                 if nb in _ren or na in _busy or nb in _busy:
                     continue
                 _ren[nb] = na

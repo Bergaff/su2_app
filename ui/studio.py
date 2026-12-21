@@ -353,7 +353,7 @@ def set_edges(w, checked):
 def theme_styles(dark):
     bg, card, edge, ink, soft, selected, accent = (
         ('#131d29','#1c2938','#384c61','#deebf3','#27384b','#244f57','#5ce1c3') if dark else
-        ('#eef3f6','#ffffff','#d6e1e8','#22394b','#f2f6f9','#cfefea','#096c63'))
+        ('#dbe4eb','#ffffff','#adbecb','#22394b','#e6edf2','#cfefea','#096c63'))
     scroll_css = f"""
         QScrollBar {{background:transparent; border:none; margin:0px}}
         QScrollBar:vertical {{width:12px}}
@@ -384,7 +384,7 @@ def theme_styles(dark):
         QGroupBox::title {{subcontrol-origin:margin; subcontrol-position:top left; padding:2px 4px; color:{accent}}}
         QGroupBox[guideTitle="true"]::title {{padding-left:26px}}
         QPushButton {{padding:5px 10px}}
-        QPushButton:disabled {{background:{soft};color:{"#afbfce" if dark else "#5c7082"};border:1px solid {edge}}}
+        QPushButton:disabled {{background:{soft};color:{"#afbfce" if dark else "#4a6073"};border:1px solid {edge}}}
         QPushButton:pressed {{background:{selected}}}
         QMainWindow, QDialog, QStatusBar, QSplitter, QScrollArea, QTabWidget::pane {{background:{bg}; color:{ink}}}
         QWidget {{color:{ink}; selection-background-color:#157b73; selection-color:white}}
@@ -409,7 +409,7 @@ def theme_styles(dark):
         QToolButton {{padding:5px; border:0px; background:transparent; color:{ink}; border-radius:4px;font-size:12px}}
         QToolButton::menu-indicator {{width:0}}
         QToolButton[stage], QToolButton#buildMesh, QToolButton#run {{min-height:22px;border-radius:7px; padding:4px 5px; font-weight:600; border:1px solid transparent}}
-        QToolButton[stage="waiting"], QToolButton#buildMesh:disabled, QToolButton#run:disabled {{background:{soft};color:{"#afbfce" if dark else "#5c7082"}}}
+        QToolButton[stage="waiting"], QToolButton#buildMesh:disabled, QToolButton#run:disabled {{background:{soft};color:{"#afbfce" if dark else "#4a6073"}}}
         QToolButton[stage="ready"] {{background:{selected};color:{accent}}}
         QToolButton[stage]:hover, QToolButton[stage]:focus {{border-color:{accent};color:{accent}}}
         QToolButton[stage="active"] {{background:#08776c;color:white}}
