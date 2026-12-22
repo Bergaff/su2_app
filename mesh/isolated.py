@@ -37,7 +37,34 @@ def child(folder):
     return 0
 
 
+# Only small, single-component STL jobs with default domain and ordinary
+# resolution qualify. Do not interrupt fine grids, assemblies or CAD repair.
+_GMSH_SECONDS = 120
+_RETRY = object()
+
+
+def _can_retry(job):
+    files = job["stl_paths"]
+    domain = job.get("domain") or {}
+    return (len(files) == 1 and not job.get("tetgen_only")
+            and domain.get("shape", "auto") == "auto" and not domain.get("rebuild")
+            and job.get("quality_text", "Средняя") in ("Грубая (быстро)", "Средняя")
+            and Path(files[0]).is_file()
+            and Path(files[0]).stat().st_size <= 84 + 50000 * 50)
+
+
 def run_job(job, progress, log, cancelled):
+    result = _attempt(dict(job), progress, log, cancelled, _can_retry(job))
+    if result is not _RETRY:
+        return result
+    if cancelled():
+        return False, "Построение отменено."
+    log(f"Внимание: этап Gmsh превысил {_GMSH_SECONDS} с. Повторяю через TetGen "
+        "по исходной поверхности. Проверьте качество перехода к дальней границе.")
+    return _attempt(dict(job, tetgen_only=True), progress, log, cancelled, False)
+
+
+def _attempt(job, progress, log, cancelled, allow_retry):
     from app_logging import log_dir
     from mesh import gmsh_generator as gen
     dest = Path(gen.MESH_FILE)
@@ -52,10 +79,14 @@ def run_job(job, progress, log, cancelled):
             cmd.append(str(Path(__file__).resolve().parents[1] / 'su2_gui.py'))
         cmd.extend(['--mesh-worker', str(folder)])
         stage = 'Запуск генератора'
+        deadline = None
+        last_info = time.monotonic()
         events = folder / 'events'
         events.touch()
         with (folder / 'native.log').open('ab') as out, events.open(encoding='ascii') as reader:
-            proc = subprocess.Popen(cmd, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+            # A stopped native process cannot delete its own temporary STLs.
+            env = dict(os.environ, TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder))
+            proc = subprocess.Popen(cmd, stdout=out, stderr=out, stdin=subprocess.DEVNULL, env=env,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             try:
                 while True:
@@ -70,11 +101,23 @@ def run_job(job, progress, log, cancelled):
                         if pct is None:
                             log(stage)
                         else:
+                            if pct == 14 and allow_retry:
+                                deadline = time.monotonic() + _GMSH_SECONDS
+                            elif pct != 14:
+                                deadline = None
                             progress(pct, stage)
+                        last_info = time.monotonic()
                     if cancelled():
                         return False, 'Построение отменено.'
                     if done:
                         break
+                    now = time.monotonic()
+                    if deadline is not None and now >= deadline:
+                        log(f"Остановлен затянувшийся этап: {stage[:200]}")
+                        return _RETRY
+                    if now - last_info >= 30:
+                        log(f"Идёт построение. Последний этап — {stage[:200]}")
+                        last_info = now
                     time.sleep(.12)
             finally:
                 if proc.poll() is None:

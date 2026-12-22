@@ -186,6 +186,7 @@ def remesh_component(points, faces, target_edge, log=print,
     factor = 1.0
     for attempt in range(3):
         tgt = target_edge * factor
+        log(f"Gmsh: перестроение поверхности, попытка {attempt+1}/3, шаг {tgt:.5g} м")
         _tmp = tempfile.NamedTemporaryFile(suffix=".stl", delete=False)
         _tmp.close()
         try:
@@ -242,6 +243,7 @@ def remesh_component(points, faces, target_edge, log=print,
             continue
 
         # Проверка 5: пробный embed (см. _embed_ok) — ловит складки.
+        log(f"Gmsh: проверка поверхности ({len(fcs2)} граней)")
         if not _embed_ok(pts2, fcs2, tgt):
             log("   Внимание: ремешка %.4f м даёт перекрывающиеся грани "
                 "(embed не проходит), пробую шаг мельче." % tgt)

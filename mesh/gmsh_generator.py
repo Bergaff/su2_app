@@ -126,6 +126,29 @@ _extract_boundary_faces = _extract_boundary_faces  # на всякий случ�
 # ---------------------------------------------------------------------------
 # Запись файла формата SU2 (ИСПРАВЛЕННАЯ)
 # ---------------------------------------------------------------------------
+def _boundary_winding(tets, points):
+    """Index only single-owner faces. Avoid a Python dict of all 4N faces."""
+    cols = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
+    n = len(points)
+    if n <= 2**21:
+        # Exact base-n encoding in a signed 64-bit integer.
+        keys = np.empty((len(tets), 4), dtype=np.int64)
+        for i, face in enumerate(cols):
+            a, b, c = np.sort(tets[:, face], axis=1).T
+            keys[:, i] = (a*n+b)*n+c
+        _, first, count = np.unique(keys.ravel(), return_index=True, return_counts=True)
+    else:
+        keys = np.sort(tets[:, cols].reshape(-1, 3), axis=1)
+        _, first, count = np.unique(keys, axis=0, return_index=True, return_counts=True)
+    owner, opposite = np.divmod(first[count == 1], 4)
+    faces = tets[owner[:, None], cols[opposite]]
+    p = points[faces]
+    normal = np.cross(p[:, 1]-p[:, 0], p[:, 2]-p[:, 0])
+    flip = np.einsum('ij,ij->i', normal, p.mean(axis=1)-points[tets[owner, opposite]]) < 0
+    faces[flip] = faces[flip][:, [0, 2, 1]]
+    return dict(zip(map(tuple, np.sort(faces, axis=1).tolist()), faces.tolist()))
+
+
 def write_su2(grid, surface, filename, markers_info=None, **kwargs):
     """Запись mesh.su2 с гарантированной совместимостью.
 
@@ -169,22 +192,7 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
     # Внешняя нормаль граничной грани тетраэдральной сетки определяется
     # точно и без эвристик: она смотрит от четвёртой вершины
     # тетраэдра наружу. Порядок вершин выставляется по ней.
-    _out_winding = {}
-    try:
-        _Tw = np.asarray([t for t in tetras if len(t) == 4], dtype=np.int64)
-        for _miss in range(4):
-            if not len(_Tw):
-                break
-            _f = _Tw[:, [j for j in range(4) if j != _miss]]
-            _p = vol_pts[_f]
-            _n = np.cross(_p[:, 1] - _p[:, 0], _p[:, 2] - _p[:, 0])
-            _opp = vol_pts[_Tw[:, _miss]]
-            _flip = np.einsum('ij,ij->i', _n, _p.mean(axis=1) - _opp) < 0.0
-            _f = np.where(_flip[:, None], _f[:, [0, 2, 1]], _f)
-            for _k, _v in zip(map(tuple, np.sort(_f, axis=1)), _f):
-                _out_winding[_k] = _v
-    except Exception:
-        _out_winding = {}
+    _out_winding = _boundary_winding(np.asarray(tetras, dtype=np.int64), vol_pts)
 
     # === T1: список плоскостей симметрии (XY, XZ, YZ) =================
     # Поддержка нескольких плоскостей одновременно. Каждая плоскость
@@ -639,13 +647,8 @@ def write_su2(grid, surface, filename, markers_info=None, **kwargs):
     # примерами. Сами маркеры не правятся: их починка задела бы путь
     # симметрии, покрытый tests/test_symmetry_slice.py.
     _log = kwargs.get("log_cb") or (lambda *_a: None)
-    _vt = np.asarray(valid_tets, dtype=np.int64)
-    if len(_vt) and len(vol_pts):
-        _tf = np.vstack([_vt[:, [0, 1, 2]], _vt[:, [0, 1, 3]],
-                         _vt[:, [0, 2, 3]], _vt[:, [1, 2, 3]]])
-        _u, _c = np.unique(np.sort(_tf, axis=1), axis=0, return_counts=True)
-        _allf = set(map(tuple, _u.tolist()))
-        _bnd = set(map(tuple, _u[_c == 1].tolist()))
+    if valid_tets:
+        _bnd = _out_winding
 
         def _audit(tris, name):
             bad, seen = [], set()
@@ -881,7 +884,7 @@ def _clip_half(grid, plane):
 
 def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=None,
                        cancel_cb=None, use_symmetry=False,
-                       symmetry_planes=None, log_cb=None, domain=None):
+                       symmetry_planes=None, log_cb=None, domain=None, tetgen_only=False):
     """Основная функция генерации сетки.
 
     progress_cb(percent:int, stage:str) — вызывается по ходу генерации;
@@ -1210,6 +1213,8 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             warnings = []
 
             def body_log(message):
+                if message.startswith("TetGen —"):
+                    report(56, message)
                 say(message)
                 if "Внимание" in message:
                     warnings.append(message.strip())
@@ -1217,14 +1222,19 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
             try:
                 _bf = build_body_fitted_grid(
                     body_meshes, body_min, body_max, margin, log=body_log,
-                    target_edge=h_near, **({"domain": boundary} if boundary else {}))
+                    target_edge=h_near, **({"domain": boundary} if boundary else {}),
+                    **({"tetgen_only": True} if tetgen_only else {}))
             except Exception as _e:
+                if tetgen_only:
+                    return False, f"TetGen не построил сетку: {_e}"
                 say(f"Внимание: телооблекающая сетка не построена "
                     f"({type(_e).__name__}: {_e}) — строится картезианская "
                     f"сетка фона, она поверхность тела не облегает.")
                 _bf = None
                 _bf_reason = ("телооблекающая сетка не построена: "
                               "%s: %s" % (type(_e).__name__, _e))
+        if tetgen_only and _bf is None:
+            return False, "TetGen не построил облегающую сетку. Проверьте журнал и замкнутость поверхности."
         if _bf is not None:
             grid = _bf["grid"]
             print(f"   Готово: телооблекающая сетка: {grid.n_points} узлов, "
@@ -1634,9 +1644,10 @@ def generate_mesh_impl(stl_paths, quality_text="Средняя", progress_cb=Non
                 _busy.add(nb)
             if not _ren:
                 break
-            _arr2 = tets_arr.copy()
-            for _nb, _na in _ren.items():
-                _arr2[_arr2 == _nb] = _na
+            # Disjoint pairs: one gather instead of a full scan per edge.
+            _map = np.arange(len(all_pts_grid), dtype=np.int64)
+            _map[list(_ren)] = list(_ren.values())
+            _arr2 = _map[tets_arr]
             # После слияния «умирают»: тэт с повторившимся узлом
             # (грань (na,nb) сократилась) и тэты-дубликаты (по обе
             # стороны сократившейся грани). Их грани сокращаются

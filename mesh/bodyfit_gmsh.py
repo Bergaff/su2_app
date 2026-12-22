@@ -144,17 +144,18 @@ def _write_binary_stl(points, faces, path):
     with open(path, "wb") as f:
         f.write(b"\x00" * 80)
         f.write(struct.pack("<I", len(fac)))
-        for tri in fac:
-            p0 = pts[tri[0]]
-            p1 = pts[tri[1]]
-            p2 = pts[tri[2]]
-            nrm = np.cross(p1 - p0, p2 - p0)
-            ln = float(np.linalg.norm(nrm)) if len(nrm) else 0.0
-            n = nrm / ln if ln > 1e-12 else np.zeros(3, dtype=np.float32)
-            f.write(struct.pack("<3f", *n))
-            for p in (p0, p1, p2):
-                f.write(struct.pack("<3f", *p))
-            f.write(struct.pack("<H", 0))
+        # Binary STL: 12 little-endian floats and a uint16 per triangle.
+        dtype = [('normal', '<f4', (3,)), ('vertices', '<f4', (3, 3)), ('attr', '<u2')]
+        for start in range(0, len(fac), 65536):
+            vertices = pts[fac[start:start+65536]]
+            a, b, c = vertices.transpose(1, 0, 2)
+            normals = np.cross(b-a, c-a)
+            length = np.linalg.norm(normals, axis=1)
+            records = np.zeros(len(vertices), dtype=dtype)
+            records['vertices'] = vertices
+            np.divide(normals, length[:, None], out=records['normal'],
+                      where=length[:, None] > 1e-12)
+            f.write(records.tobytes())
     return int(len(fac))
 
 
@@ -189,20 +190,18 @@ def _faces_on_body(points, tets, body_pts, tol):
     if not HAS_SCIPY or len(body_pts) == 0 or len(tets) == 0:
         return np.zeros((0, 3), dtype=np.int64)
     t = np.asarray(tets, dtype=np.int64)
-    flat = np.sort(np.stack([
-        t[:, [0, 1, 2]],
-        t[:, [1, 2, 3]],
-        t[:, [0, 2, 3]],
-        t[:, [0, 1, 3]],
-    ], axis=1).reshape(-1, 3), axis=1)
-    uniq = np.unique(flat, axis=0)
-    if len(uniq) == 0:
-        return np.zeros((0, 3), dtype=np.int64)
+    # Query each node once, before expanding to faces. Distant nodes
+    # cannot be on the wall and need no exact closest-point search.
     tree = cKDTree(np.asarray(body_pts, dtype=float))
-    d, _ = tree.query(np.asarray(points, dtype=float)[uniq.ravel()])
-    d = d.reshape(len(uniq), 3)
-    on_body = (d.max(axis=1) <= tol)
-    return np.asarray(uniq[on_body], dtype=np.int64)
+    d, _ = tree.query(np.asarray(points, dtype=float),
+                      distance_upper_bound=max(np.nextafter(float(tol), np.inf), 1e-150))
+    wall = d <= tol
+    t = t[wall[t].sum(axis=1) >= 3]
+    hits = []
+    for cols in ((0,1,2), (1,2,3), (0,2,3), (0,1,3)):
+        faces = t[:, cols]
+        hits.append(faces[wall[faces].all(axis=1)])
+    return np.unique(np.sort(np.vstack(hits), axis=1), axis=0)
 
 
 def _load_bodyfit_tetgen():
@@ -248,6 +247,22 @@ def _exterior_index(points, tets, body_face_keys, body_bbox, body_pts,
         log("   Готово (топологическая заливка): внутри тела %d, снаружи %d "
             "тетраэдров" % (n_in, n_out))
         return np.where(exterior)[0]
+    # HXT can mesh only the fluid volume. Require a one-to-one
+    # correspondence of every input triangle to a single-owner face,
+    # not just nearby centroids, before accepting this case.
+    if n_in == 0 and n_out and len(body_faces) and HAS_SCIPY:
+        distance, node = cKDTree(points).query(body_pts)
+        eps = 2e-7 * max(1., float(np.max(np.abs(body_pts))))
+        if distance.max() <= eps and np.unique(node).size == len(node):
+            expected = np.sort(node[body_faces], axis=1)
+            boundary = set(map(tuple, _boundary_faces(tets).tolist()))
+            wall = set(map(tuple, expected.tolist()))
+            edges = np.sort(expected[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+            _, counts = np.unique(edges, axis=0, return_counts=True)
+            if (np.all(counts == 2) and len(wall) == len(body_faces)
+                    and wall < boundary and wall <= body_face_keys):
+                log("Gmsh: все грани тела уже на границе внешнего объёма.")
+                return np.arange(n_out)
     log("   Внимание: телооблегающая заливка не дала замкнутой стенки "
         "(внутри %d, снаружи %d) — отказ от gmsh-пути." % (n_in, n_out))
     return None
@@ -389,7 +404,8 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
         grid, body_keys, boundary_ratio = _gmsh_mesh(
             _gmsh_tmp.name, body_pts, body_faces, bounds,
             h_near, h_far, dist_far, sampling, log=log,
-            thin_zones=thin_zones, h_thin=h_thin, domain=domain)
+            thin_zones=thin_zones, h_thin=h_thin, domain=domain,
+            single_body=len(body_meshes) == 1)
     except Exception as e:                              # pragma: no cover
         log("   Внимание: gmsh не построил сетку (%s: %s) — пробую TetGen."
             % (type(e).__name__, e))
@@ -495,7 +511,7 @@ def _select_thin_surface_tags(thin_zones, box_surf_tags, tol=0.0):
 
 def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
                h_near, h_far, dist_far, sampling, log=print,
-               thin_zones=None, h_thin=None, domain=None):
+               thin_zones=None, h_thin=None, domain=None, single_body=False):
     """Сам вызов gmsh: короб + embed тела + поле размера + generate(3).
 
     Возвращает ``(grid, body_keys, boundary_ratio)`` или бросает исключение.
@@ -553,10 +569,16 @@ def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
         # с первой итерации (Residual > 10^20 при CFL даже 1.0). Включаем
         # встроенный оптимизатор качества — он улучшает внутренние ячейки,
         # сохраняя встроенную поверхность тела как есть.
-        try:
-            gmsh.option.setNumber("Mesh.Optimize", 1)
-        except Exception:
-            pass
+        # On a single dense loft with elongated facets HXT can spend
+        # minutes repeatedly trying to improve cells on fixed edges.
+        # Keep HXT for generation and optimize explicitly in this case.
+        bounded = False
+        if single_body and len(body_faces) > 1000:
+            tri = body_pts[body_faces]
+            edges = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2)
+            aspect = edges.max(axis=1) / np.maximum(edges.min(axis=1), 1e-12)
+            bounded = np.percentile(aspect, 95) > 10
+        gmsh.option.setNumber("Mesh.Optimize", 0 if bounded else 1)
         # 3D-алгоритм HXT (Mesh.Algorithm3D=10) вместо фронтального
         # Делоне (1). Замер на полном самолёте (Средняя, XZ-симметрия):
         # алгоритм 1 оставлял в грубой области ~300 тетраэдров почти
@@ -651,7 +673,11 @@ def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
         gmsh.model.mesh.field.setAsBackgroundMesh(bg_field)
 
         # Генерируем объём.
+        log("Gmsh: построение объёмной сетки")
         gmsh.model.mesh.generate(3)
+        if bounded:
+            log("Gmsh: оптимизация тетраэдров вдоль вытянутых граней")
+            gmsh.model.mesh.optimize("", niter=3)
 
         # Достаём узлы и тетраэдры.
         node_tags, node_coords, _ = gmsh.model.mesh.getNodes()
@@ -691,6 +717,7 @@ def _gmsh_mesh(stl_path, body_pts, body_faces, bounds,
         # Грани тела на границе наружной сетки: граничные грани, лежащие
         # на поверхности тела.
         tol = max(h_near, 1e-9) * _BODY_TOL_FRAC
+        log("Gmsh: определение границ и внешнего объёма")
         body_keys = _faces_on_body(points, tets_local, body_pts, tol)
         if len(body_keys) == 0:
             raise RuntimeError("не найдены грани тела на границе сетки")

@@ -102,7 +102,11 @@ def build_case():
     grid_pts = np.array([[-40, -40, 0], [48, -40, 0], [48, 40, 0], [-40, 40, 0],
                          [-40, -40, 40], [48, -40, 40], [48, 40, 40], [-40, 40, 40]],
                         dtype=float)
-    tets = np.array([[0, 1, 2, 4], [1, 2, 4, 5], [2, 4, 5, 6], [4, 5, 6, 7]])
+    # Six positive-volume tets around the box diagonal. The old last
+    # tet (4,5,6,7) lay flat on the top face, making (4,5,6) internal
+    # even though this test uses it as a farfield boundary triangle.
+    tets = np.array([[0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6],
+                     [0, 7, 4, 6], [0, 4, 5, 6], [0, 5, 1, 6]])
     ug = vtk.vtkUnstructuredGrid()
     vp = vtk.vtkPoints()
     for p3 in grid_pts:

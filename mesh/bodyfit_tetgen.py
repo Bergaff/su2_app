@@ -1179,7 +1179,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                            min_ratio=2.0, max_volume=None,
                            min_recovery=DEFAULT_MIN_RECOVERY, log=print,
                            target_edge=None, max_surface_faces=400_000,
-                           size_field=False, domain=None):
+                           size_field=False, domain=None, tetgen_only=False):
     """Построить телообтекающую сетку.
 
     ``target_edge`` — целевой шаг у тела (приходит из пресета качества).
@@ -1231,8 +1231,9 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
     thin_zones = None
     h_thin = None
     try:
-        body_meshes, thin_zones, h_thin = remesh_components_for_bodyfit(
-            body_meshes, target_edge, log=log)
+        if not tetgen_only:
+            body_meshes, thin_zones, h_thin = remesh_components_for_bodyfit(
+                body_meshes, target_edge, log=log)
     except Exception as e:                                  # pragma: no cover
         log("   Внимание: перестройка поверхности не выполнена (%s: %s)"
             % (type(e).__name__, e))
@@ -1275,7 +1276,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
     # короба» штатно (без сломанного -m TetGen), и 2-й порядок SU2 на такой
     # сетке сходится. Если gmsh недоступен или не справился (или сетка не
     # облегает тело) — падаем на проверенный TetGen-путь ниже.
-    _gmsh_mod = _load_bodyfit_gmsh()
+    _gmsh_mod = None if tetgen_only else _load_bodyfit_gmsh()
     if _gmsh_mod is not None:
         try:
             _gmsh = _gmsh_mod.build_body_fitted_grid_gmsh(
@@ -1291,7 +1292,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
         except Exception as e:                                  # pragma: no cover
             log("   Внимание: gmsh-путь не сработал (%s) — пробую TetGen." % e)
 
-    else:
+    elif not tetgen_only:
         log("Внимание: модуль Gmsh не загружен. " +
             getattr(_load_bodyfit_gmsh, "error", "Причина неизвестна."))
     if not HAS_TETGEN:
