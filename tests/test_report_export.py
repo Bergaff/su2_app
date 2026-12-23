@@ -94,7 +94,10 @@ class ExportTests(unittest.TestCase):
         w.sp_w["project_name"].setText("<Тест>")
         w._last_balance = {"m_total": 10}
         with patch.object(QFileDialog, "getSaveFileName") as dialog, \
-                patch("physics.balance.format_report", return_value="Баланс <1>"):
+                patch("physics.balance.format_report", return_value="Баланс <1>"), \
+                patch.object(type(w), "_ask_report_options",
+                             side_effect=[(".txt", None, False),
+                                          (".html", None, False)]):
             dialog.return_value = (str(self.folder / "out"), "Текст (*.txt)")
             w.export_analysis_report()
             dialog.return_value = (str(self.folder / "web.html"), "HTML (*.html)")
