@@ -8350,31 +8350,85 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         except Exception as e:
             self.sp_w["out"].append(f"\nВнимание: Не удалось сохранить: {e}")
 
+    def _ask_report_options(self):
+        """Диалог экспорта отчёта: формат, разделы, рисунок.
+
+        Возвращает (расширение, выбранные_разделы, добавить_график) или
+        None при отмене. Формат — HTML / TXT / Word / PDF (по запросу
+        «отчет надо предлагать, хтмл, ворд, пдф»), рисунок — текущий
+        график результатов (поляра или V-n).
+        """
+        from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog,
+                                     QDialogButtonBox, QFormLayout,
+                                     QGroupBox, QVBoxLayout)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Экспорт отчёта")
+        lay = QVBoxLayout(dlg)
+        form = QFormLayout()
+        fmt = QComboBox()
+        fmt.addItems(["HTML (*.html)", "Текст (*.txt)",
+                      "Word (*.docx)", "PDF (*.pdf)"])
+        form.addRow("Формат:", fmt)
+        lay.addLayout(form)
+
+        sect_checks = []
+        full = str(self.sp_w["template"].currentText()) == "полный"
+        if full:
+            gb = QGroupBox("Разделы конструктива (шаблон «полный»)")
+            v = QVBoxLayout(gb)
+            for title, attr in (("Аэроупругость (флаттер)", "_last_aeroelastic"),
+                                ("Прочность (изгиб, V-n)", "_last_structural"),
+                                ("Балансировка и центровка", "_last_balance")):
+                cb = QCheckBox(title)
+                cb.setToolTip("Раздел попадёт в отчёт, если расчёт этого "
+                              "раздела выполнен в текущей сессии.")
+                v.addWidget(cb)
+                sect_checks.append((cb, attr))
+            lay.addWidget(gb)
+
+        fig_cb = QCheckBox("Добавить текущий график результатов (поляра / V-n)")
+        fig_cb.setChecked(True)
+        lay.addWidget(fig_cb)
+        lay.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        ext = {0: ".html", 1: ".txt", 2: ".docx", 3: ".pdf"}[fmt.currentIndex()]
+        sections = [attr for cb, attr in sect_checks if cb.isChecked()]
+        return ext, sections, fig_cb.isChecked()
+
     def export_analysis_report(self):
-        """Отчёт по шаблону (HTML или TXT) + CSV с полярой."""
+        """Отчёт: HTML / TXT / Word / PDF + выбор разделов и рисунка."""
         rows = self._results_rows()
         if len(rows) < 3:
             self.sp_w["out"].setText(
                 "Внимание: В таблице результатов меньше трёх точек с корректными данными — отчёт не "
                 "сформировать.")
             return
-        path, selected = QFileDialog.getSaveFileName(
-            self, "Сохранить отчёт", "report",
-            "HTML (*.html);;Текст (*.txt)")
-        if not path:
+        picked = self._ask_report_options()
+        if picked is None:
             return
+        ext, wanted_sections, with_figure = picked
         try:
             from postprocessing.report import export_csv, render_html, make_report
-            stem, ext = os.path.splitext(path)
-            if not ext:
-                ext = ".txt" if "*.txt" in selected else ".html"
-                path += ext
-                if os.path.exists(path) and QMessageBox.question(
-                        self, "Отчёт", f"Заменить файл {path}?",
-                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                    return
-            if ext.lower() not in (".html", ".htm", ".txt"):
-                raise ValueError("Выберите расширение .html или .txt")
+            from postprocessing.exports import document
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Сохранить отчёт", "report" + ext,
+                {".html": "HTML (*.html)", ".txt": "Текст (*.txt)",
+                 ".docx": "Word (*.docx)", ".pdf": "PDF (*.pdf)"}[ext])
+            if not path:
+                return
+            stem = os.path.splitext(path)[0]
+            path = stem + ext
+            if os.path.exists(path) and QMessageBox.question(
+                    self, "Отчёт", f"Заменить файл {path}?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            if ext.lower() not in (".html", ".htm", ".txt", ".docx", ".pdf"):
+                raise ValueError("Формат отчёта не поддерживается")
             csv_path = stem + "_polar.csv"
             if os.path.exists(csv_path) and QMessageBox.question(
                     self, "Поляра", f"Заменить файл {csv_path}?",
@@ -8398,19 +8452,37 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 if any(row.get("edited") for row in self._active_rows()):
                     kw["project_info"]["Примечание"] = "Есть ручные правки"
             if kw["template"] == "полный":
-                for name, module in (("_last_aeroelastic", aeroelastic),
+                for attr, module in (("_last_aeroelastic", aeroelastic),
                                      ("_last_structural", structural),
                                      ("_last_balance", balance)):
-                    result = getattr(self, name, None)
+                    if wanted_sections and attr not in wanted_sections:
+                        continue
+                    result = getattr(self, attr, None)
                     if result:
                         sections.append(module.format_report(result))
-            render = make_report if ext.lower() == ".txt" else render_html
-            text = render(rows, sections=sections, **kw)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
-            export_csv(csv_path, rows)
+            if ext.lower() in (".docx", ".pdf"):
+                text = make_report(rows, sections=sections, **kw)
+                figure = self.plot_canvas.figure if with_figure else None
+                document(path, text, figure)
+            else:
+                render = make_report if ext.lower() == ".txt" else render_html
+                text = render(rows, sections=sections, **kw)
+                if with_figure and ext.lower().startswith(".htm"):
+                    import base64 as _b64
+                    from io import BytesIO as _BytesIO
+                    _buf = _BytesIO()
+                    self.plot_canvas.figure.savefig(_buf, format="png", dpi=150,
+                                                    bbox_inches="tight")
+                    _b64s = _b64.b64encode(_buf.getvalue()).decode("ascii")
+                    text += ('<p><img alt="график" style="max-width:100%" '
+                             'src="data:image/png;base64,' + _b64s + '"></p>')
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                export_csv(csv_path, rows)
             self.log_text.append(f"Отчёт сохранён: {path}")
-            self.sp_w["out"].append(f"\nОтчёт: {path}\nПоляра: {csv_path}")
+            self.sp_w["out"].append(f"\nОтчёт: {path}"
+                                    + (f"\nПоляра: {csv_path}"
+                                       if ext.lower() not in (".docx", ".pdf") else ""))
         except Exception as e:
             self.sp_w["out"].append(f"\nВнимание: Не удалось сформировать отчёт: {e}")
 
@@ -8601,6 +8673,20 @@ def main():
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 9))
+    # Иконка окна: из папки сборки (frozen) или из корня проекта.
+    try:
+        from PyQt5.QtGui import QIcon as _QIcon
+        _root = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
+                 else os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+        for _p in (os.path.join(_root, "assets", "aeroopt.ico"),
+                   os.path.join(_root, "assets", "aeroopt_icon.png")):
+            if os.path.exists(_p):
+                _ic = _QIcon(_p)
+                if not _ic.isNull():
+                    app.setWindowIcon(_ic)
+                break
+    except Exception:
+        pass
 
     # Защита от двойного запуска — если AeroOpt уже открыт, вторую копию
     # тихо закрываем (без диалоговых окон, чтобы не раздражать).

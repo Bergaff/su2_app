@@ -1212,16 +1212,20 @@ with tempfile.TemporaryDirectory() as td:
     _cp = os.path.join(td, "polar.csv")
     _answers = [_rp, _cp]          # первый диалог — отчёт, второй — поляра
     _orig = MW.QFileDialog.getSaveFileName
+    _orig_opts = MW.MainWindow._ask_report_options
 
     def _fake_save(*a, **k):
         return (_answers.pop(0) if _answers else "", "")
 
     MW.QFileDialog.getSaveFileName = staticmethod(_fake_save)
+    # Диалог формата/разделов стабим: HTML, все разделы, без рисунка.
+    MW.MainWindow._ask_report_options = lambda self: (".html", None, False)
     try:
         _w5.export_analysis_report()
         _w5.export_polar_csv()
     finally:
         MW.QFileDialog.getSaveFileName = _orig
+        MW.MainWindow._ask_report_options = _orig_opts
     if not os.path.isfile(_rp):
         print("     [debug] out =", _w5.sp_w["out"].text()[:400])
     check("export_analysis_report создаёт HTML",

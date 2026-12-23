@@ -65,19 +65,26 @@ def workbook(path, rows, performance, headers):
         book.save(tmp)
 
 
-def document(path, text, figure):
+def document(path, text, figure=None):
+    """Word (*.docx) или PDF: текст расчёта + опционный график.
+
+    figure=None — документ без рисунка (таблицы и разделы текстом).
+    """
     from io import BytesIO
     from html import escape
     image = BytesIO()
-    figure.savefig(image, format="png", dpi=150, bbox_inches="tight")
-    image.seek(0)
+    if figure is not None:
+        figure.savefig(image, format="png", dpi=150, bbox_inches="tight")
+        image.seek(0)
+    has_plot = figure is not None
     with atomic(path) as tmp:
         if tmp.suffix.lower() == ".docx":
             from docx import Document
             from docx.shared import Inches, Pt
             doc = Document()
             doc.add_heading("AeroOpt · Результаты расчёта", 0)
-            doc.add_picture(image, width=Inches(6))
+            if has_plot:
+                doc.add_picture(image, width=Inches(6))
             run = doc.add_paragraph().add_run(text)
             run.font.name = "Courier New"
             run.font.size = Pt(9)
@@ -89,10 +96,12 @@ def document(path, text, figure):
             pdf.setResolution(96)
             pdf.setPageSize(QPageSize(QPageSize.A4))
             doc = QTextDocument()
-            doc.addResource(QTextDocument.ImageResource, QUrl("plot.png"),
-                            QImage.fromData(image.getvalue()))
-            doc.setHtml('<h1>AeroOpt · Результаты расчёта</h1><img src="plot.png" width="600">'
-                        '<pre style="font-size:10pt;white-space:pre-wrap">'+escape(text)+'</pre>')
+            if has_plot:
+                doc.addResource(QTextDocument.ImageResource, QUrl("plot.png"),
+                                QImage.fromData(image.getvalue()))
+            doc.setHtml('<h1>AeroOpt · Результаты расчёта</h1>'
+                        + ('<img src="plot.png" width="600">' if has_plot else '')
+                        + '<pre style="font-size:10pt;white-space:pre-wrap">'+escape(text)+'</pre>')
             doc.print_(pdf)
             del pdf
         if not tmp.stat().st_size:

@@ -273,6 +273,7 @@ def build():
         if has_py:
             local_packages.append(name)
 
+    icon = os.path.join(project_root, "assets", "aeroopt.ico")
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--name=AeroOpt",
@@ -281,6 +282,8 @@ def build():
         "--clean",
         "--noconfirm",  # перезаписывать dist/AeroOpt без вопроса
         f"--paths={project_root}",
+        # Иконка AeroOpt.exe и окна приложения.
+        *(["--icon=" + icon] if os.path.exists(icon) else []),
         # Only the public verification key is bundled.
         *([f"--add-data={public_key}{os.pathsep}license_client"] if public_key else []),
         "--hidden-import=license_client",

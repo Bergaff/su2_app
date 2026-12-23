@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from PyQt5.QtCore import QEvent, QObject, Qt, QUrl
-from PyQt5.QtGui import QImage
+from PyQt5.QtGui import QImage, QTextDocument
 from PyQt5.QtWidgets import (QApplication, QDialog, QHBoxLayout, QListWidget,
                              QTextBrowser, QWidget)
 
@@ -57,14 +57,23 @@ class Manual(QDialog):
         self.text.document().setBaseUrl(QUrl.fromLocalFile(str(path)))
         self.text.setMarkdown(part)
         doc = self.text.document()
+        # Скриншоты пережимаются заранее со сглаживанием: установка
+        # только ширины формата заставляла QTextDocument сжимать картинку
+        # «быстрым» преобразованием — в справке выглядели мыльными
+        # (замечание пользователя: «картинки размыты, плохо сжались»).
         cursor = doc.find("\ufffc")
         while not cursor.isNull():
             fmt = cursor.charFormat().toImageFormat()
             if fmt.isValid():
                 image = QImage(str(path.parent / fmt.name()))
-                if image.width() > 650:
-                    fmt.setWidth(650)
-                    fmt.setHeight(650 * image.height() / image.width())
+                if not image.isNull():
+                    target = 700
+                    if image.width() > target:
+                        image = image.scaledToWidth(target, Qt.SmoothTransformation)
+                        doc.addResource(QTextDocument.ImageResource,
+                                        QUrl(fmt.name()), image)
+                    fmt.setWidth(image.width())
+                    fmt.setHeight(image.height())
                     cursor.setCharFormat(fmt)
             cursor = doc.find("\ufffc", cursor)
         self.text.verticalScrollBar().setValue(0)

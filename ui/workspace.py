@@ -347,7 +347,7 @@ def toolbar(w,layout):
     menu.addAction('Полный самолёт',w.generate_full_aircraft)
     menu.addSeparator()
     for title,key in [('Фюзеляж','fuselage'),('Крыло','wing'),('Оперение','stabilizers'),('Компоненты','components')]:
-        menu.addAction(title,lambda _,k=key: navigate(w,getattr(w,'item_'+k)))
+        menu.addAction(title,lambda *a, k=key: navigate(w,getattr(w,'item_'+k)))
     stage('Полёт',lambda: navigate(w,w.item_rules))
     w.mesh_page_button=stage('Сетка',lambda: navigate(w,w.item_mesh))
     row.addSpacing(5)
@@ -380,14 +380,31 @@ def navigate(w,node):
 def start_tour(w, route=0, target=None, step=0):
     if target is not None:
         from ui.guides import catalog
-        route = next(i for i, (_, _, steps) in enumerate(catalog(w)) if steps[0][1] is target)
-    if getattr(w, 'tour', None) is None:
-        studio.dismiss(w)
-        w.tour = Tour(w, route, step)
-    else:
-        w.tour.category.setCurrentIndex(0)
-        w.tour.route.setCurrentIndex(route)
-        w.tour.step(step)
+        try:
+            route = next(i for i, (_, _, steps) in enumerate(catalog(w))
+                         if steps[0][1] is target)
+        except StopIteration:
+            route = 0
+    try:
+        if getattr(w, 'tour', None) is None:
+            studio.dismiss(w)
+            w.tour = Tour(w, route, step)
+        else:
+            w.tour.category.setCurrentIndex(0)
+            w.tour.route.setCurrentIndex(route)
+            w.tour.step(step)
+    except Exception:
+        # Кнопка «?» обязана что-то открыть всегда: если пошаговый тур
+        # не собрался (например, узел дерева ушёл после смены страницы),
+        # открываем обычную справку и пишем причину в журнал.
+        w.tour = None
+        try:
+            from app_logging import get_logger
+            get_logger().warning("Тур не открылся", exc_info=True)
+        except Exception:
+            pass
+        from ui.context_help import Manual
+        Manual(w, 'contents').show()
 
 
 def install(w):
