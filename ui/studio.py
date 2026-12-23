@@ -316,7 +316,7 @@ class SceneBar(QFrame):
             ('XY','Сверху',lambda: w.plotter.view_xy()),
             ('XZ','Сбоку',lambda: w.plotter.view_xz()),
             ('YZ','Спереди (−X)',lambda: w.plotter.view_yz(negative=True)),
-            ('F','Вписать модель',w.fit_button.click)]:
+            ('F','Вписать модель',lambda: fit_model(w))]:
             btn = QToolButton()
             btn.setText(label)
             btn.setToolTip(tip)

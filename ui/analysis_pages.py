@@ -131,7 +131,7 @@ def build_aeroelastic_page(on_check=None, on_plot=None) -> tuple:
 # Прочность
 # ---------------------------------------------------------------------------
 
-def build_structural_page(on_calc=None, on_vn=None) -> tuple:
+def build_structural_page(on_calc=None, on_vn=None, on_vn_save=None) -> tuple:
     """Страница «Прочность»: изгибающий момент и запас в корневом сечении."""
     page = QWidget()
     lay = QVBoxLayout(page)
@@ -208,12 +208,19 @@ def build_structural_page(on_calc=None, on_vn=None) -> tuple:
 
     w["btn_calc"] = QPushButton("Рассчитать прочность")
     w["btn_vn"] = QPushButton("V-n диаграмма (манёвр + порыв)")
+    w["btn_vn_save"] = QPushButton("Сохранить V-n… (PNG + CSV)")
+    w["btn_vn_save"].setToolTip(
+        "Огибающая в PNG для отчёта/презентации; CSV с кривыми "
+        "(срыв+манёвр, срыв низ, ограничение, порывы) и точками порывов.")
     if on_calc:
         w["btn_calc"].clicked.connect(on_calc)
     if on_vn:
         w["btn_vn"].clicked.connect(on_vn)
+    if on_vn_save:
+        w["btn_vn_save"].clicked.connect(on_vn_save)
     lay.addWidget(w["btn_calc"])
     lay.addWidget(w["btn_vn"])
+    lay.addWidget(w["btn_vn_save"])
     w["btn_beam"] = QPushButton("Лонжерон, нагрузки SU2 и эпюры…")
     lay.addWidget(w["btn_beam"])
 
@@ -244,7 +251,8 @@ def build_balance_page(on_fill=None, on_add=None, on_remove=None,
     w["table"].setHorizontalHeaderLabels(
         ["Компонент", "Масса, кг", "X, м", "Y, м", "Z, м"])
     w["table"].horizontalHeader().setStretchLastSection(True)
-    w["table"].setMinimumHeight(180)
+    w["table"].setMinimumHeight(96)
+    w["table"].setMaximumHeight(260)
     v.addWidget(w["table"])
     btns = QHBoxLayout()
     w["btn_fill"] = QPushButton("Из модели")

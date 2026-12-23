@@ -231,20 +231,27 @@ def _surface_contains(other_pts, other_faces, pts, sample=200):
     e1, e2 = v1 - v0, v2 - v0
     d = np.array([1.0, 0.0, 0.0])
     pv = np.cross(d, e2)
-    det = np.sum(e1 * pv, axis=1)
+    det = np.einsum('tk,tk->t', e1, pv)
     ok = np.abs(det) > 1e-14
     e1, e2, pv, det = e1[ok], e2[ok], pv[ok], det[ok]
     v0 = v0[ok]
+    if not len(det) or not len(pts):
+        return 0.0
+    # Полная векторизация Möller–Trumbore: все точки чанком против всех
+    # треугольников разом (раньше был цикл по точкам с векторными
+    # операциями внутри — ~0.2 с на вызов, 16 вызовов на сетку).
     inside = np.zeros(len(pts), dtype=bool)
     eps = 1e-12
-    for i, p in enumerate(pts):
-        tv = p - v0
-        u = np.sum(tv * pv, axis=1) / det
+    chunk = 64
+    for s in range(0, len(pts), chunk):
+        P = pts[s:s + chunk]
+        tv = P[:, None, :] - v0[None, :, :]
+        u = np.einsum('ptk,tk->pt', tv, pv) / det
         qv = np.cross(tv, e1)
-        vv = np.sum(qv * d, axis=1) / det
-        t = np.sum(e2 * qv, axis=1) / det
+        vv = np.einsum('ptk,k->pt', qv, d) / det
+        t = np.einsum('tk,ptk->pt', e2, qv) / det
         hit = (u >= -eps) & (vv >= -eps) & (u + vv <= 1 + eps) & (t > eps)
-        inside[i] = bool(hit.sum() % 2)
+        inside[s:s + chunk] = (hit.sum(axis=1) % 2).astype(bool)
     return float(inside.mean())
 
 

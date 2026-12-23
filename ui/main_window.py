@@ -1010,7 +1010,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.bodies_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.bodies_table.setColumnWidth(1, 95)
         self.bodies_table.setColumnWidth(2, 70)
-        self.bodies_table.setMinimumHeight(125)
+        # Растёт с числом строк, но не раздувается при одной детали.
+        self.bodies_table.setMinimumHeight(64)
+        self.bodies_table.setMaximumHeight(200)
         self.bodies_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.bodies_table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.bodies_table.cellClicked.connect(self.on_table_click)
@@ -1377,6 +1379,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         a2.addRow("Показатель:", self.adapt_power)
         a2.addRow(self.btn_adapt_cp)
         lay8.addWidget(adapt2)
+        # Группы держат естественную высоту: пустота уходит вниз, а не
+        # раздувает «Качество сетки» и «Плоскости симметрии».
+        lay8.addStretch(1)
         self.settings_stack.addWidget(self.page_mesh)
 
         # Page 9: Solver — теперь с кнопкой «Готово: Применить» для ядер
@@ -1527,6 +1532,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "застоя прервёт точку и предложит вернуться к осторожному CFL."
         )
         opts_lay.addWidget(self.chk_cfl_aggressive)
+        opts_lay.addWidget(hint(
+            "Рампа CFL («разгон») — расчёт стартует с малого CFL и наращивает "
+            "его по мере сходимости: в начале мелкий шаг гасит пусковые "
+            "возмущения, в конце большой шаг даёт скорость. «Быстрый CFL» "
+            "поднимает потолок такого разгона."))
         opts_lay.addStretch()
         perf_lay.addRow(opts_lay)
         # =================================================================
@@ -1543,6 +1553,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.btn_apply_cores.clicked.connect(self.apply_load_level)
         self.lbl_cores_status = QLabel("—")
         self.lbl_cores_status.setStyleSheet("color: #2c4257; font-style: italic;")
+        self.lbl_cores_status.setToolTip(
+            "Число потоков SU2 для СЛЕДУЮЩЕГО запуска расчёта.\n"
+            "Идущий расчёт изменить нельзя — потоками управляет SU2 при старте.\n"
+            "Больше ядер не всегда быстрее: на сетке до ~30 тыс. узлов overhead\n"
+            "обмена съедает выигрыш (рекомендация показывается при построении сетки).\n"
+            "ГПУ недоступно: ядро SU2 8.x CPU-only, официальной GPU-сборки нет.")
         cores_apply_lay.addWidget(self.btn_apply_cores)
         cores_apply_lay.addWidget(self.lbl_cores_status)
         cores_apply_lay.addStretch()
@@ -1679,7 +1695,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.doe_results = QTableWidget(0, 4)
         self.doe_results.setHorizontalHeaderLabels(
             ["Вариант", "Cl", "K", "Статус"])
+        from PyQt5.QtWidgets import QHeaderView as _QH
+        self.doe_results.horizontalHeader().setSectionResizeMode(
+            _QH.ResizeToContents)
         self.doe_results.horizontalHeader().setStretchLastSection(True)
+        self.doe_results.setMaximumHeight(170)
         doe_lay.addWidget(self.doe_results)
         doe_run_lay = QHBoxLayout()
         self.btn_start_doe = QPushButton("ЗАПУСТИТЬ ПЕРЕБОР")
@@ -1789,6 +1809,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "ID", "Размах (м)", "Root хорда", "Tip хорда",
             "Стрел-ть (°)", "Крутка (°)", "Качество K", "Действие",
         ])
+        from PyQt5.QtWidgets import QHeaderView as _QH2
+        self.history_table.horizontalHeader().setSectionResizeMode(
+            _QH2.ResizeToContents)
         self.history_table.horizontalHeader().setStretchLastSection(True)
         lay12.addWidget(self.history_table)
         btn_clear_history = QPushButton("Очистить историю")
@@ -1806,7 +1829,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.settings_stack.addWidget(self.page_aeroelastic)
         self.page_structural, self.st_w = build_structural_page(
             on_calc=self.run_structural_check,
-            on_vn=self.plot_vn_diagram)
+            on_vn=self.plot_vn_diagram,
+            on_vn_save=self.save_vn_diagram)
         self.settings_stack.addWidget(self.page_structural)
         self.st_w["btn_beam"].clicked.connect(self.open_wing_beam)
         from ui.context_help import HelpKeys
@@ -8113,6 +8137,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         ax.legend(fontsize=7)
         self.plot_canvas.draw()
         self.bottom_tabs.setCurrentWidget(self.plot_canvas)
+        # Данные последней огибающей — для «Сохранить V-n…» (PNG + CSV).
+        self._last_vnd = vnd
+        self._last_vnd_meta = dict(mass=mass, s_ref=s_ref, cl_max=cl_max,
+                                   cl_alpha=cl_alpha, v_cruise=v_c,
+                                   v_dive=v_d, n_limit=float(vnd["n_limit"]),
+                                   k_g=float(vnd["k_g"]))
         # Расчётный случай для прочности: манёвренный n_limit или порыв
         # (что больше). Момент в корне ∝ перегрузке, поэтому прочность
         # разумно проверять именно на максимуме огибающей.
@@ -8150,6 +8180,64 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.log_text.append(
             f"V-n: Vs={vnd['v_stall']:.1f} м/с, Va={vnd['v_a']:.1f} м/с, "
             f"K_g={vnd['k_g']:.2f}")
+
+    def save_vn_diagram(self):
+        """Сохранение последней V-n огибающей: PNG графика + CSV кривых."""
+        vnd = getattr(self, "_last_vnd", None)
+        if not vnd:
+            QMessageBox.information(
+                self, "V-n", "Сначала постройте V-n диаграмму кнопкой выше.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить V-n диаграмму", "vn_diagram",
+            "График PNG (*.png);;Таблица CSV (*.csv);;PNG и CSV (*.png *.csv)")
+        if not path:
+            return
+        stem, ext = os.path.splitext(path)
+        if not ext:
+            ext = ".png"
+            path += ext
+        try:
+            saved = []
+            if ext.lower() in (".png",):
+                png_path = stem + ".png"
+                self.plot_canvas.figure.savefig(png_path, dpi=200,
+                                                bbox_inches="tight",
+                                                facecolor="white")
+                saved.append(png_path)
+            if ext.lower() in (".csv",) or ext.lower() not in (".png",):
+                csv_path = stem + ".csv"
+                meta = getattr(self, "_last_vnd_meta", {})
+                with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+                    w = csv.writer(f, delimiter=";")
+                    w.writerow(["V-n диаграмма AeroOpt"])
+                    w.writerow(["Масса, кг", "%.1f" % meta.get("mass", vnd["mass"])])
+                    w.writerow(["S_ref, м2", "%.2f" % meta.get("s_ref", vnd["s_ref"])])
+                    w.writerow(["CL_max", "%.2f" % meta.get("cl_max", vnd["cl_max"])])
+                    w.writerow(["CL_alpha, 1/рад", "%.2f" % meta.get("cl_alpha", vnd["cl_alpha"])])
+                    w.writerow(["V_stall, м/с", "%.1f" % vnd["v_stall"]])
+                    w.writerow(["V_A, м/с", "%.1f" % vnd["v_a"]])
+                    w.writerow(["V_C, м/с", "%.1f" % vnd["v_cruise"]])
+                    w.writerow(["V_D, м/с", "%.1f" % vnd["v_dive"]])
+                    w.writerow(["K_g", "%.3f" % vnd["k_g"]])
+                    w.writerow(["U порыва, м/с", "%.1f" % vnd["gust_u"]])
+                    w.writerow([])
+                    w.writerow(["Кривая", "V, м/с", "n"])
+                    for label, pts in vnd["curves"]:
+                        for v, n in pts:
+                            w.writerow([label, "%.2f" % v, "%.3f" % n])
+                    w.writerow([])
+                    w.writerow(["Точка порыва", "V, м/с", "n+", "n-"])
+                    for g in vnd["gust_points"]:
+                        w.writerow([g.get("tag", "порыв"), "%.2f" % g["v"],
+                                    "%.3f" % g["n_pos"], "%.3f" % g["n_neg"]])
+                saved.append(csv_path)
+            msg = "Сохранено:\n" + "\n".join(saved)
+            self.log_text.append("V-n сохранена: " + ", ".join(saved))
+            QMessageBox.information(self, "V-n", msg)
+        except Exception as e:
+            self.log_text.append(f"Внимание: Не удалось сохранить V-n: {e}")
+            QMessageBox.warning(self, "V-n", f"Не удалось сохранить: {e}")
 
     # =============================================================
     # СПЕЦФУНКЦИИ: ПОЛЯРА И ОТЧЁТЫ (ТЗ)

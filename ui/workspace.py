@@ -350,19 +350,21 @@ def toolbar(w,layout):
         menu.addAction(title,lambda _,k=key: navigate(w,getattr(w,'item_'+k)))
     stage('Полёт',lambda: navigate(w,w.item_rules))
     w.mesh_page_button=stage('Сетка',lambda: navigate(w,w.item_mesh))
-    stage('Решатель',lambda: navigate(w,w.item_solver))
     row.addSpacing(5)
     w.build_now=button('Построить',w.make_mesh_from_bodies)
     w.build_now.setObjectName("buildMesh")
     w.ribbon_btn_mesh=w.build_now
-    w.ribbon_btn_run=button('▶  Запуск',w.start_calculation)
+    stage('Решатель',lambda: navigate(w,w.item_solver))
+    row.addSpacing(5)
+    # Стандартная иконка пуска: глиф «▶» в тексте рендерился криво.
+    w.ribbon_btn_run=button('Запуск',w.start_calculation,QStyle.SP_MediaPlay,'Запустить расчёт')
     w.ribbon_btn_run.setObjectName('run')
     w.ribbon_btn_pause=button('',w.pause_calculation,QStyle.SP_MediaPause,'Пауза')
     w.ribbon_btn_resume=button('',w.resume_calculation,QStyle.SP_MediaPlay,'Продолжить')
     w.ribbon_btn_cancel=button('',w.cancel_calculation,QStyle.SP_MediaStop,'Остановить расчёт')
     row.addStretch()
     w.search_button=button('Ctrl+K',tip='Поиск команд…')
-    w.fit_button=button('Вписать',lambda:fit_model(w),tip='Показать модель целиком (F)')
+    # «Вписать» убрано: остаётся клавиша F и пункт меню Вид → «Вписать модель».
     button('?',lambda: start_tour(w),tip='Пошаговые инструкции')
     layout.addWidget(bar)
 
@@ -415,7 +417,9 @@ def install(w):
     view.addAction('Обзор интерфейса',lambda:start_tour(w))
     language=w.menuBar().addMenu('Язык')
     for title,code in [('Русский','ru'),('English','en')]:
-        language.addAction(title,lambda _,c=code:set_language(w,c))
+        # addAction(text, callable) вызывает callable БЕЗ аргументов:
+        # лямбда с обязательным '_' падала TypeError при смене языка.
+        language.addAction(title,lambda *a, c=code:set_language(w,c))
     for splitter in (w.outer_splitter,w.left_panel_splitter,w.right_splitter):
         splitter.setChildrenCollapsible(False)
         splitter.setOpaqueResize(True)

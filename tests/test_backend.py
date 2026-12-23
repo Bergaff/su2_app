@@ -1688,8 +1688,8 @@ for _kind, (_title, _body) in LEGAL.DOCUMENTS.items():
     check(f"{_kind}: текст непустой и содержит разделы",
           len(_body) > 800 and "\n1." in _body and "\n2." in _body,
           str(len(_body)))
-    check(f"{_kind}: помечен как заготовка",
-          "заготовк" in _body.lower() and "[" in _body)
+    check(f"{_kind}: без незаполненных полей",
+          "[" not in _body and "заготовк" not in _body.lower())
     _pic = _re.findall(
         "[\U0001F000-\U0001FAFF\u2300-\u27BF\u2B00-\u2BFF"
         "\u25A0-\u25FF\uFE0F]", _body)
@@ -2142,6 +2142,11 @@ _ui_strs = [n.value for n in _str_nodes
             if id(n) not in _docstrings
             and ("GPU" in n.value or "ГПУ" in n.value
                  or "вычислитель" in n.value or "Вычислитель" in n.value)]
+# Разрешён только текст-дисклеймер в подсказке ядер: честный ответ
+# «почему расчёт не идёт на видеокарте» (запрос пользователя), не
+# интерфейс выбора вычислителя и не обещания GPU-поддержки.
+_ui_strs = [s for s in _ui_strs
+            if "ГПУ недоступно: ядро SU2 8.x CPU-only" not in s]
 check("в main_window нет пользовательских строк про GPU",
       _ui_strs == [], _ui_strs[:5])
 

@@ -3,7 +3,7 @@ import csv
 import numpy as np
 from PyQt5.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QFormLayout, QLabel,
                              QPushButton, QDoubleSpinBox, QFileDialog,
-                             QTextEdit, QCheckBox, QMessageBox, QTabWidget)
+                             QTextEdit, QCheckBox, QMessageBox, QTabWidget, QWidget)
 from ui.i18n import Combo as QComboBox
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
@@ -93,7 +93,16 @@ class WingBeam(QDialog):
         self.layers = QTextEdit()
         self.layers.setReadOnly(True)
         self.layers.setStyleSheet("font-family: monospace")
-        self.tabs.addTab(self.layers, "Слои")
+        layers_page = QWidget()
+        _lv = QVBoxLayout(layers_page)
+        _lv.setContentsMargins(4, 4, 4, 4)
+        self.btn_goto_section = QPushButton("Перейти на вкладку «Сечение и SU2»")
+        self.btn_goto_section.setToolTip("Выбор крыла и поля нагрузки делается на первой вкладке.")
+        self.btn_goto_section.clicked.connect(
+            lambda: self.tabs.setCurrentIndex(self.tabs.indexOf(self.options)))
+        _lv.addWidget(self.btn_goto_section)
+        _lv.addWidget(self.layers, 1)
+        self.tabs.addTab(layers_page, "Слои")
         self.bench = Bench(self)
         self.tabs.addTab(self.bench, "Испытания")
         self.preview = FigureCanvasQTAgg(Figure(figsize=(6, 6), tight_layout=True))
