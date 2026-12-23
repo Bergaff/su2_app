@@ -160,28 +160,27 @@ def main():
     from PyQt5.QtWidgets import QApplication
     _qapp = QApplication.instance() or QApplication([])
     import mesh.mesh_worker as _msw
+    import mesh.isolated as _msi
 
     _seen = []
     _done = []
-    _orig = _msw.generate_mesh_impl
+    _orig = _msi.run_job
 
-    def _fake(paths, quality_text="Средняя", progress_cb=None,
-              cancel_cb=None, use_symmetry=False, symmetry_planes=None,
-              log_cb=None):
-        _seen.append(log_cb)
-        if log_cb:
-            log_cb("Внимание: откат на картезианскую сетку фона")
+    def _fake(job, progress=None, log=None, cancelled=None):
+        _seen.append(log)
+        if log:
+            log("Внимание: откат на картезианскую сетку фона")
         return True, "тестовая сетка"
 
-    _msw.generate_mesh_impl = _fake
+    _msi.run_job = _fake
     try:
         _w = _msw.MeshWorker(["a.stl"], "Средняя")
         _w.log_signal.connect(_done.append)
         _w.run()      # напрямую, без потока: соединение прямое
     finally:
-        _msw.generate_mesh_impl = _orig
+        _msi.run_job = _orig
 
-    check("MeshWorker передаёт log_cb в генератор",
+    check("MeshWorker передаёт log_cb в run_job (изоляция мешера)",
           len(_seen) == 1 and _seen[0] is not None,
           "вызовов %d" % len(_seen))
     check("log_cb привязан к этому воркеру",

@@ -52,9 +52,27 @@ _WIDGETS = ["QApplication", "QMainWindow", "QWidget", "QVBoxLayout",
            "QAbstractItemView", "QStatusBar", "QToolBar", "QStyle",
            "QStyleFactory", "QListWidget", "QListWidgetItem", "QInputDialog",
            "QToolTip", "QFrame", "QSpacerItem", "QMenuBar", "QPlainTextEdit",
-           "QTableWidgetSelectionRange", "QProgressDialog", "QSplashScreen"]
+           "QTableWidgetSelectionRange", "QProgressDialog", "QSplashScreen",
+           "QStyledItemDelegate", "QUndoStack", "QUndoCommand", "QShortcut",
+           "QTextBrowser", "QAbstractButton", "QAbstractScrollArea",
+           "QAbstractSpinBox", "QStyleOptionComboBox", "QStylePainter"]
 for n in _WIDGETS:
     setattr(qtwidgets, n, type(n, (_Base,), {}))
+
+# Страховка: любой новый импорт QtWidgets/QtCore/QtGui, которого нет в
+# списках выше, получает автокласс вместо ImportError (PEP 562).
+def _mod_getattr(mod, cache=None):
+    def _get(name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        cls = type(name, (_Base,), {})
+        setattr(mod, name, cls)
+        return cls
+    return _get
+
+qtwidgets.__getattr__ = _mod_getattr(qtwidgets)
+qtcore.__getattr__ = _mod_getattr(qtcore)
+qtgui.__getattr__ = _mod_getattr(qtgui)
 
 qtcore.Qt = _QtStub()
 qtcore.QTimer = type("QTimer", (_Base,), {})

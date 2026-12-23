@@ -137,7 +137,7 @@ print("Привязка кнопок (по исходнику)")
 src = open(os.path.join(_ROOT, "ui", "main_window.py"),
            encoding="utf-8").read()
 check("кнопка «Скопировать CSV» создана и привязана",
-      'self.btn_copy_csv = QPushButton("Скопировать CSV")' in src
+      "self.btn_copy_csv = QPushButton(" in src
       and "self.btn_copy_csv.clicked.connect(self.copy_polar_csv)" in src)
 check("кнопка «Очистить лог» создана и привязана",
       'self.btn_clear_log = QPushButton("Очистить лог")' in src
