@@ -389,6 +389,29 @@ def _detect_cpu_cores() -> dict:
 # ---------------------------------------------------------------------------
 # 2D-графики результатов
 # ---------------------------------------------------------------------------
+def decimate_keep_topology(mesh, target_reduction):
+    """Прореживание с сохранением топологии (замкнутости) поверхности.
+
+    pyvista 0.45+ убрал kwarg preserve_topology — тогда топологию
+    гарантируем прямым vtkDecimatePro.PreserveTopologyOn(). Замкнутость
+    важна: телооблекающая сетка строится по замкнутому объединению тел.
+    """
+    try:
+        return mesh.decimate(target_reduction=target_reduction,
+                             preserve_topology=True)
+    except TypeError:
+        pass
+    except Exception:
+        raise
+    from vtkmodules.vtkFiltersCore import vtkDecimatePro
+    _d = vtkDecimatePro()
+    _d.SetInputData(mesh)
+    _d.SetTargetReduction(float(target_reduction))
+    _d.PreserveTopologyOn()
+    _d.Update()
+    return pv.PolyData(_d.GetOutput())
+
+
 class AeroPlotCanvas(FigureCanvas):
     def __init__(self, parent=None, width=5, height=3, dpi=100):
         fig = Figure(figsize=(width, height), dpi=dpi, facecolor='#FAFAFB')
@@ -4300,6 +4323,42 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                  f"Не удалось собрать поверхность: {e}")
             return
 
+        # Официальные кейсы идут в «авторской» плотности (ONERA M6 —
+        # 72 908 граней): сетка по такой поверхности раздувается, а
+        # точность аэродинамики от 3-кратного числа граней не растёт.
+        # Автоматически приводим к разумному размеру — тому же, что у
+        # параметрических моделей. До исходной плотности можно вернуться
+        # ползунком «Упростить или уплотнить…» (вправо) или перекачать
+        # кейс ещё раз.
+        _OFFICIAL_MAX_FACES = 16000
+        n_src = int(poly.n_cells)
+        if n_src > _OFFICIAL_MAX_FACES:
+            try:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                _reduction = max(
+                    0.0, min(0.99,
+                             1.0 - _OFFICIAL_MAX_FACES / float(n_src)))
+                poly = decimate_keep_topology(poly, _reduction)
+                poly = poly.clean(tolerance=1e-7)
+                self.log_text.append(
+                    "Готово: официальная геометрия упрощена: %d → %d граней "
+                    "(рекомендуемый размер; исходная плотность — ползунком "
+                    "«Упростить или уплотнить…» вправо)" % (n_src, poly.n_cells))
+                _open = getattr(poly, "n_open_edges", 0)
+                if _open:
+                    self.log_text.append(
+                        "Внимание: после упрощения %d незакрытых рёбер — "
+                        "для телаоблекающей сетки используйте «Объединить "
+                        "пересекающиеся тела» или проверьте поверхность."
+                        % _open)
+            except Exception as _e:
+                poly = poly if poly.n_cells else poly
+                self.log_text.append(
+                    "Внимание: упростить не удалось (%s) — строю по "
+                    "исходной поверхности." % _e)
+            finally:
+                QApplication.restoreOverrideCursor()
+
         # Пишем во временный STL и проходим через _add_body — один и тот же
         # пайплайн (таблица, цвет, роль, invalidate_mesh), что и у импорта.
         os.makedirs(WORK_DIR_BASE, exist_ok=True)
@@ -4319,18 +4378,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._add_body(stl_path, "wing")
         if self.bodies:
             self.bodies[-1]["name"] = (
-                f"Официальный: {case.name} ({len(tris)} тр.)")
+                f"Официальный: {case.name} ({poly.n_cells} тр.)")
             self.update_bodies_table()
             self.log_text.append(
                 f"Готово: Официальная геометрия «{case.name}»: "
-                f"{len(pts)} точек, {len(tris)} треугольников, "
+                f"{poly.n_points} точек, {poly.n_cells} треугольников "
+                f"(исходно {len(pts)}/{len(tris)}), "
                 f"маркеры: {list(surf.get('markers') or {})}")
-        if len(tris) > 45000:
-            self.log_text.append(
-                "Совет: геометрия крупная (%d граней) — сетка будет "
-                "строиться заметно дольше. Выделите компонент в таблице "
-                "и нажмите «Упростить или уплотнить…», чтобы уменьшить "
-                "число полигонов ползунком." % len(tris))
         self.update_flow_arrow()
 
     # =============================================================
@@ -4579,8 +4633,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         try:
             if target < n0:
                 reduction = max(0.0, min(0.99, 1.0 - target / float(n0)))
-                simplified = mesh.decimate(target_reduction=reduction,
-                                           preserve_topology=True)
+                simplified = decimate_keep_topology(mesh, reduction)
                 if simplified.n_cells > 10:
                     simplified = simplified.smooth(n_iter=3,
                                                    relaxation_factor=0.05)
