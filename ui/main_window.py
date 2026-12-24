@@ -25,6 +25,8 @@ SU2InstallWorker, AeroPlotCanvas, оптимизация, sweep, mesh, лече�
 from __future__ import annotations
 
 import os
+import socket
+import threading
 import sys
 import csv
 import io
@@ -410,6 +412,119 @@ def decimate_keep_topology(mesh, target_reduction):
     _d.PreserveTopologyOn()
     _d.Update()
     return pv.PolyData(_d.GetOutput())
+
+
+class _McpInvoker(QObject):
+    """Мост потоков MCP → Qt: вызов обработчиков ТОЛЬКО в главном потоке.
+
+    TCP-тред MCP-сервера эмитит trigger(request, queue); связь queued —
+    слот исполняется в потоке MainWindow, результат кладётся в queue,
+    из которого его забирает TCP-тред.
+    """
+    trigger = pyqtSignal(object, object)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._window = window
+
+    def dispatch(self, name, args):
+        """Выполняет инструмент в главном потоке, возвращает dict."""
+        import queue as _queue
+        q = _queue.Queue(maxsize=1)
+        self.trigger.emit({"name": name, "args": args}, q)
+        try:
+            return q.get(timeout=900.0)
+        except Exception:
+            return {"error": "Таймаут выполнения инструмента %s" % name}
+
+
+class McpTcpServer(threading.Thread):
+    """TCP-сервер MCP: 127.0.0.1, line-delimited JSON-RPC.
+
+    Живёт в приложении; соединения обрабатывает последовательно.
+    """
+
+    def __init__(self, invoker, host="127.0.0.1", port=8765, log=None):
+        super().__init__(daemon=True, name="AeroMcpTcp")
+        self._invoker = invoker
+        self._host = host
+        self._port = int(port)
+        self._log = log or (lambda *a: None)
+        self._sock = None
+        self._stop = False
+        self.port = self._port
+
+    def run(self):
+        from mcp.server import AeroMcpServer
+        srv = AeroMcpServer(
+            executor=lambda name, args: self._invoker.dispatch(name, args))
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self._sock.bind((self._host, self._port))
+        except OSError as exc:
+            self._log("MCP: не удалось занять порт %d (%s). Запустите на "
+                      "другом порту." % (self._port, exc))
+            self._sock.close()
+            return
+        self._sock.listen(2)
+        self._sock.settimeout(0.5)
+        self.port = self._port
+        self._log("MCP: сервер на %s:%d — инструменты: %d"
+                  % (self._host, self._port, len(_mcp_tools_list())))
+        while not self._stop:
+            try:
+                conn, addr = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if self._stop:
+                conn.close()
+                break
+            try:
+                self._serve(conn, srv, addr)
+            except Exception as exc:
+                self._log("MCP: ошибка соединения %s: %s" % (addr, exc))
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def _serve(self, conn, srv, addr):
+        if addr[0] not in ("127.0.0.1", "::1", "localhost"):
+            self._log("MCP: соединение с %s отклонено (только localhost)"
+                      % addr[0])
+            return
+        conn.settimeout(900.0)
+        f = conn.makefile("r", encoding="utf-8", newline="\n")
+        for line in f:
+            if self._stop:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                reply = srv.handle_line(line)
+            except Exception as exc:
+                self._log("MCP: обработчик упал: %s" % exc)
+                reply = None
+            if reply:
+                conn.sendall((reply + "\n").encode("utf-8"))
+
+    def stop(self):
+        self._stop = True
+        try:
+            if self._sock:
+                self._sock.close()
+        except Exception:
+            pass
+
+
+def _mcp_tools_list():
+    from mcp.server import TOOL_REGISTRY
+    return list(TOOL_REGISTRY)
 
 
 class AeroPlotCanvas(FigureCanvas):
@@ -909,6 +1024,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_rem_rule.clicked.connect(self.remove_selected_rule)
         btn_check_rules = QPushButton("Проверить")
         btn_check_rules.clicked.connect(self.check_rules_consistency)
+        btn_goals_rule = QPushButton("Цели крыла…")
+        btn_goals_rule.setToolTip(
+            "Мастер «Какое крыло хочешь?»: цели проектирования "
+            "(крейсер, посадка, габариты) превращаются в правила")
+        btn_goals_rule.clicked.connect(self.show_goals_dialog)
+        rules_btn_lay.addWidget(btn_goals_rule)
         rules_btn_lay.addWidget(btn_add_rule)
         rules_btn_lay.addWidget(btn_rem_rule)
         rules_btn_lay.addWidget(btn_check_rules)
@@ -1592,6 +1713,32 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
         # Подключаем сигналы и инициализируем индикатор
         self._connect_load_signals()
+        # === MCP: меню управления внешними ИИ-агентами ==============
+        try:
+            _mcp_menu = self.menuBar().addMenu("ИИ (MCP)")
+            _act_start = _mcp_menu.addAction("Запустить сервер (порт 8765)")
+            def _mcp_start():
+                try:
+                    _port = self.mcp_start_server()
+                except Exception as e:
+                    QMessageBox.warning(self, "MCP",
+                                        "Сервер не запустился: %s" % e)
+                    return
+                self.log_text.append(
+                    "Готово: MCP-сервер для ИИ-агентов: 127.0.0.1:%d"
+                    % _port)
+                self.mcp_show_agent_config()
+            _act_start.triggered.connect(_mcp_start)
+            _act_stop = _mcp_menu.addAction("Остановить сервер")
+            _act_stop.triggered.connect(self.mcp_stop_server)
+            _act_cfg = _mcp_menu.addAction("Как подключить агента…")
+            _act_cfg.triggered.connect(self.mcp_show_agent_config)
+        except Exception as _e:
+            try:
+                from app_logging import get_logger
+                get_logger().warning("Меню MCP не создано: %s", _e)
+            except Exception:
+                pass
         self._refresh_load_status_label()
 
         mode_group = QGroupBox("Режим продувки")
@@ -1645,8 +1792,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         lay10.addWidget(self.btn_start_opt)
         mp_group = QGroupBox("Многоточечная оптимизация")
         mp_lay = QVBoxLayout(mp_group)
-        self.points_table = QTableWidget(0, 3)
-        self.points_table.setHorizontalHeaderLabels(["Режим", "AoA °", "Вес"])
+        self.points_table = QTableWidget(0, 5)
+        self.points_table.setHorizontalHeaderLabels(
+            ["Режим", "AoA °", "Вес", "CL цель", "K цель"])
+        self.points_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeToContents)
+        self.points_table.setToolTip(
+            "Цели фазы полёта для оптимизации: «на крейсере K≈20, на "
+            "посадке CL≈1.2». Пусто — берутся глобальные цели ниже.")
         mp_lay.addWidget(self.points_table)
         mp_btns = QHBoxLayout()
         btn_add_pt = QPushButton("Добавить точку")
@@ -6836,8 +6989,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         total = getattr(self, "_doe_gen_total", 1)
         if best and best.get("k_weighted"):
             prev = getattr(self, "_doe_best_overall", None)
-            if prev is None or float(best["k_weighted"]) > float(
-                    prev.get("k_weighted", 0.0)):
+            # Между поколениями сравниваем по score (K − штрафы − цели):
+            # сравнение по голому K могло вернуть вариант, который
+            # проиграл по правилам/целям внутри своего поколения.
+            if prev is None or float(best.get("score", -1e18)) > float(
+                    prev.get("score", -1e18)):
                 self._doe_best_overall = best
             self._doe_gen_results.append(
                 {"gen": gen, "k": float(best["k_weighted"]),
@@ -7443,6 +7599,36 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 rule.enabled = enabled
                 break
 
+    def show_goals_dialog(self):
+        """Мастер целей «Какое крыло хочешь?» → правила в набор."""
+        try:
+            from ui.goals_dialog import GoalsDialog
+        except Exception as e:
+            QMessageBox.warning(self, "Цели крыла",
+                                "Мастер целей недоступен: %s" % e)
+            return
+        dlg = GoalsDialog(self)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        rules = dlg.build_rules()
+        if not rules:
+            QMessageBox.information(
+                self, "Цели крыла",
+                "Не выбрано ни одной цели — правила не созданы.")
+            return
+        rule_set = getattr(self, "rule_set", None)
+        if rule_set is None:
+            QMessageBox.warning(self, "Цели крыла",
+                                "Набор правил не инициализирован")
+            return
+        for r in rules:
+            rule_set.remove(r.name)     # перезапись цели при повторе
+            rule_set.add(r)
+        self.update_rules_table()
+        self.log_text.append(
+            "Цели крыла → правила (%d): %s"
+            % (len(rules), ", ".join(r.name for r in rules)))
+
     def add_rule_dialog(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Новое правило")
@@ -7656,9 +7842,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         name_edit = QLineEdit("Взлёт")
         aoa_spin = QDoubleSpinBox(); aoa_spin.setRange(-15, 25); aoa_spin.setValue(8.0)
         weight_spin = QDoubleSpinBox(); weight_spin.setRange(0.1, 10.0); weight_spin.setValue(1.0)
+        cl_spin = QDoubleSpinBox(); cl_spin.setRange(0.0, 2.5); cl_spin.setValue(0.45)
+        k_spin = QDoubleSpinBox(); k_spin.setRange(1.0, 100.0); k_spin.setValue(15.0)
         form.addRow("Имя режима:", name_edit)
         form.addRow("Угол атаки (°):", aoa_spin)
         form.addRow("Вес (важность):", weight_spin)
+        form.addRow("Цель CL фазы:", cl_spin)
+        form.addRow("Цель K фазы:", k_spin)
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         btns.accepted.connect(dialog.accept)
         btns.rejected.connect(dialog.reject)
@@ -7669,17 +7859,32 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.points_table.setItem(row, 0, QTableWidgetItem(name_edit.text()))
             self.points_table.setItem(row, 1, QTableWidgetItem(f"{aoa_spin.value():.2f}"))
             self.points_table.setItem(row, 2, QTableWidgetItem(f"{weight_spin.value():.2f}"))
+            self.points_table.setItem(row, 3, QTableWidgetItem(f"{cl_spin.value():.2f}"))
+            self.points_table.setItem(row, 4, QTableWidgetItem(f"{k_spin.value():.1f}"))
 
     def _get_opt_points(self):
         from optimization.multipoint import FlightPoint
         points = []
+        def _cell_float(row, col):
+            it = self.points_table.item(row, col)
+            if it is None:
+                return None
+            t = (it.text() or "").strip().replace(",", ".")
+            if not t:
+                return None
+            try:
+                return float(t)
+            except ValueError:
+                return None
         for row in range(self.points_table.rowCount()):
             try:
                 name = self.points_table.item(row, 0).text()
                 aoa = float(self.points_table.item(row, 1).text())
                 wt = self.points_table.item(row, 2).text()
                 weight = float(wt) if wt else 1.0
-                points.append(FlightPoint(name=name, aoa=aoa, weight=weight))
+                points.append(FlightPoint(name=name, aoa=aoa, weight=weight,
+                                          target_cl=_cell_float(row, 3),
+                                          target_k=_cell_float(row, 4)))
             except Exception:
                 continue
         if not points:
@@ -8474,6 +8679,255 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             QMessageBox.warning(self, "V-n", f"Не удалось сохранить: {e}")
 
     # =============================================================
+    # MCP: инструменты для внешних ИИ-агентов
+    # =============================================================
+    def _mcp_get_status(args):
+        mesh_ok = bool(getattr(self, "_last_mesh_ok", False))
+        try:
+            mesh_ok = mesh_ok or os.path.isfile(MESH_FILE)
+        except Exception:
+            pass
+        running = bool(getattr(self, "session", None)
+                       and getattr(self.session, "running", False))
+        bodies = []
+        for b in (self.bodies or []):
+            try:
+                bodies.append({"name": b.get("name", ""),
+                               "role": b.get("role", ""),
+                               "faces": int(b["mesh"].n_cells)})
+            except Exception:
+                bodies.append({"name": b.get("name", ""),
+                               "role": b.get("role", "")})
+        rows = []
+        try:
+            for r in self._results_rows()[:12]:
+                rows.append({k: r.get(k) for k in
+                             ("aoa", "cl", "cd", "cm", "k", "converged")})
+        except Exception:
+            pass
+        return {"project": getattr(self, "project_name", "") or "",
+                "bodies": bodies,
+                "mesh_built": mesh_ok,
+                "solver_running": running,
+                "results_preview": rows,
+                "design_rules": len(getattr(self, "rule_set", None)
+                                    and self.rule_set.rules or []),
+                "app_version": "4.x", "mcp": "1.0"}
+
+    def _mcp_list_results(args):
+        rows = self._results_rows()
+        out = [{k: r.get(k) for k in
+                ("aoa", "cl", "cd", "cm", "k", "converged")} for r in rows]
+        return {"count": len(out), "rows": out}
+
+    def _mcp_get_log_tail(args):
+        try:
+            n = max(1, min(int((args or {}).get("n", 40)), 500))
+        except Exception:
+            n = 40
+        text = self.log_text.toPlainText()
+        lines = text.split("\n")[-n:]
+        return {"lines": lines}
+
+    def _mcp_set_flight_conditions(args):
+        changed = []
+        def _set(spin, key, label):
+            if key in (args or {}) and args[key] is not None:
+                spin.setValue(float(args[key]))
+                changed.append(label)
+        try:
+            _set(self.input_speed, "speed", "скорость")
+            _set(self.input_alt, "altitude", "высота")
+            _set(self.input_aoa, "aoa", "угол атаки")
+        except Exception as e:
+            return {"error": "Не удалось задать условия: %s" % e}
+        return {"applied": changed}
+
+    def _mcp_list_design_rules(args):
+        rules = getattr(self, "rule_set", None)
+        if rules is None:
+            return {"error": "Набор правил не инициализирован"}
+        out = []
+        for r in rules.rules:
+            out.append({"name": r.name, "parameter": r.parameter,
+                        "operator": r.operator.value, "value": r.value,
+                        "severity": r.severity.value,
+                        "rule_type": r.rule_type.value,
+                        "enabled": r.enabled})
+        return {"count": len(out), "rules": out}
+
+    def _mcp_add_design_rule(args):
+        rules = getattr(self, "rule_set", None)
+        if rules is None:
+            return {"error": "Набор правил не инициализирован"}
+        from optimization.rules import (Rule, RuleOperator, RuleSeverity,
+                                        RuleType)
+        try:
+            op = RuleOperator(str(args["operator"]).strip())
+            value = args["value"]
+            if op == RuleOperator.BETWEEN:
+                if (not isinstance(value, (list, tuple))
+                        or len(value) != 2):
+                    raise ValueError("BETWEEN требует [min, max]")
+                value = [float(value[0]), float(value[1])]
+            else:
+                value = float(value)
+            rule = Rule(
+                name=str(args["name"]), parameter=str(args["parameter"]),
+                operator=op, value=value,
+                severity=RuleSeverity(str(args.get("severity", "Мягкое"))),
+                rule_type=RuleType(str(args.get("rule_type", "Геометрия"))),
+                description=str(args.get("description", "")))
+            rules.add(rule)
+        except Exception as e:
+            return {"error": "Правило не создано: %s" % e}
+        self.update_rules_table()
+        self.log_text.append("MCP: добавлено правило: %s" % rule.name)
+        return {"added": rule.name}
+
+    def _mcp_remove_design_rule(args):
+        rules = getattr(self, "rule_set", None)
+        name = str((args or {}).get("name", ""))
+        if rules is None or not name:
+            return {"error": "Нет набора правил или пустое имя"}
+        ok = rules.remove(name)
+        if ok:
+            self.update_rules_table()
+        return {"removed": bool(ok), "name": name}
+
+    def _mcp_check_design_rules(args):
+        try:
+            params = self._collect_current_params()
+            rep = self.rule_set.check_all(params)
+            return {"passed": rep["passed"], "penalty": rep["penalty"],
+                    "hard": rep.get("hard_violations", []),
+                    "soft": rep.get("soft_violations", []),
+                    "params": {k: params.get(k) for k in sorted(params)}}
+        except Exception as e:
+            return {"error": "Проверка не удалась: %s" % e}
+
+    def _mcp_build_mesh(args):
+        if getattr(self, "_mesh_worker", None) is not None:
+            return {"started": False,
+                    "reason": "Построение сетки уже идёт",
+                    "hint": "опрашивайте get_status"}
+        QTimer.singleShot(0, self.make_mesh_from_bodies)
+        return {"started": True, "hint": "опрашивайте get_status "
+                "(mesh_built) и хвост журнала get_log_tail"}
+
+    def _mcp_run_solver_point(args):
+        aoa = (args or {}).get("aoa")
+        if aoa is not None:
+            try:
+                self.input_aoa.setValue(float(aoa))
+            except Exception as e:
+                return {"error": "AoA не задан: %s" % e}
+        if getattr(self, "session", None) is not None and \
+                getattr(self.session, "running", False):
+            return {"started": False, "reason": "Расчёт уже идёт",
+                    "hint": "опрашивайте get_status"}
+        QTimer.singleShot(0, self.start_calculation)
+        return {"started": True, "aoa": aoa,
+                "hint": "опрашивайте get_status (solver_running) и "
+                        "list_results после завершения"}
+
+    def _mcp_run_doe_optimization(args):
+        if getattr(self, "opt_worker", None) is not None:
+            return {"started": False, "reason": "Оптимизация уже идёт"}
+        QTimer.singleShot(0, self.run_doe_optimization)
+        return {"started": True,
+                "hint": "строки результатов — get_doe_status"}
+
+    def _mcp_get_doe_status(args):
+        rows = []
+        t = getattr(self, "doe_results", None)
+        if t is not None:
+            for row in range(t.rowCount()):
+                rows.append([t.item(row, c).text() if t.item(row, c) else ""
+                             for c in range(t.columnCount())])
+        return {"status": self.lbl_doe_status.text(),
+                "rows": rows,
+                "params": self._doe_current_values(),
+                "generations_done": getattr(self, "_doe_gen_index", 0),
+                "generations_total": getattr(self, "_doe_gen_total", 0)}
+
+    def mcp_start_server(self, port=8765):
+        """Запуск TCP-сервера MCP (127.0.0.1) для внешних ИИ-агентов."""
+        if getattr(self, "_mcp_tcp", None) is not None \
+                and self._mcp_tcp.is_alive():
+            return self._mcp_tcp.port
+        self._mcp_invoker = _McpInvoker(self)
+        # слот исполняется в главном потоке окна (queued connection)
+        self._mcp_invoker.trigger.connect(self._mcp_execute)
+        self._mcp_tcp = McpTcpServer(
+            self._mcp_invoker, "127.0.0.1", int(port),
+            log=lambda s: self.log_text.append(s))
+        self._mcp_tcp.start()
+        return self._mcp_tcp.port
+
+    def mcp_stop_server(self):
+        t = getattr(self, "_mcp_tcp", None)
+        if t is not None:
+            t.stop()
+            self._mcp_tcp = None
+
+    def _mcp_execute(self, payload, result_queue):
+        """Слот главного потока: выполнить инструмент и отдать результат."""
+        name = payload.get("name", "")
+        args = payload.get("args") or {}
+        try:
+            handler = self.mcp_handlers().get(name)
+            if handler is None:
+                result_queue.put({"error": "Нет обработчика: %s" % name})
+                return
+            result_queue.put(handler(args))
+        except Exception as e:
+            result_queue.put({"error": "%s: %s" % (type(e).__name__, e)})
+
+    def mcp_show_agent_config(self):
+        """Диалог с готовым конфигом для агентов (Claude, DeepSeek, …)."""
+        port = int(getattr(self, "_mcp_tcp", None).port
+                   if getattr(self, "_mcp_tcp", None) else 8765)
+        cfg = {
+            "mcpServers": {
+                "aeroopt": {
+                    "command": sys.executable if not getattr(sys, "frozen", False)
+                    else "python",
+                    "args": [
+                        os.path.join(os.path.dirname(os.path.dirname(
+                            os.path.abspath(__file__))), "mcp", "bridge.py"),
+                        "--port", str(port),
+                    ],
+                }
+            }
+        }
+        text = json.dumps(cfg, ensure_ascii=False, indent=2)
+        QMessageBox.information(
+            self, "Подключение ИИ-агентов (MCP)",
+            "Сервер запущен на 127.0.0.1:%d.\n\n"
+            "Агенты подключаются stdio-мостом mcp/bridge.py (порт выше).\n"
+            "Секция для конфига агента (Claude Desktop — "
+            "claude_desktop_config.json; DeepSeek/Cline — аналогично):\n\n%s"
+            % (port, text))
+
+    def mcp_handlers(self):
+        """Инструменты MCP → методы окна (словарь строится на экземпляре)."""
+        return {
+            "get_status": self._mcp_get_status,
+            "list_results": self._mcp_list_results,
+            "get_log_tail": self._mcp_get_log_tail,
+            "set_flight_conditions": self._mcp_set_flight_conditions,
+            "list_design_rules": self._mcp_list_design_rules,
+            "add_design_rule": self._mcp_add_design_rule,
+            "remove_design_rule": self._mcp_remove_design_rule,
+            "check_design_rules": self._mcp_check_design_rules,
+            "build_mesh": self._mcp_build_mesh,
+            "run_solver_point": self._mcp_run_solver_point,
+            "run_doe_optimization": self._mcp_run_doe_optimization,
+            "get_doe_status": self._mcp_get_doe_status,
+        }
+
+    # =============================================================
     # СПЕЦФУНКЦИИ: ПОЛЯРА И ОТЧЁТЫ (ТЗ)
     # =============================================================
     def _results_rows(self) -> list:
@@ -9005,6 +9459,8 @@ def _acquire_single_instance_lock(app_name: str = "AeroOpt_v4"):
 # ---------------------------------------------------------------------------
 # Точка входа
 # ---------------------------------------------------------------------------
+
+
 def main():
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)

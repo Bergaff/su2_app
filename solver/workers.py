@@ -1494,8 +1494,20 @@ class OptimizationWorker(QThread):
             return {"ok": False, "results": results}
         cl_avg = cl_w / w_sum
         cd_avg = max(cd_w / w_sum, 1e-9)
+        per_point = []
+        for fp, res in zip(self.flight_points, results):
+            ok_p = (not res.get("error")) and res.get("converged") is not False
+            per_point.append({
+                "name": getattr(fp, "name", ""), "aoa": getattr(fp, "aoa", 0.0),
+                "ok": ok_p,
+                "cl": float(res.get("cl", 0.0)) if ok_p else 0.0,
+                "cd": float(res.get("cd", 0.0)) if ok_p else 1e-9,
+                "k": (float(res.get("cl", 0.0)) / max(float(res.get("cd", 1e-9)), 1e-9))
+                     if ok_p else 0.0,
+            })
         return {"ok": True, "cl_weighted": cl_avg,
-                "k_weighted": cl_avg / cd_avg, "results": results}
+                "k_weighted": cl_avg / cd_avg, "results": results,
+                "per_point": per_point}
 
     # ------------------------------------------------------------------
     def run(self):
@@ -1534,6 +1546,10 @@ class OptimizationWorker(QThread):
                 params_for_rules["mach"] = self.physics.get("mach", 0.0)
                 params_for_rules["cl"] = ev.get("cl_weighted", 0.0)
                 params_for_rules["k"] = ev.get("k_weighted", 0.0)
+                from optimization.multipoint import phase_params
+                for key, val in phase_params(ev.get("per_point")).items():
+                    if val is not None:
+                        params_for_rules[key] = val
             except Exception:
                 pass
 
@@ -1544,9 +1560,35 @@ class OptimizationWorker(QThread):
                 penalty = rep["penalty"]
                 hard_block = not rep["passed"]
 
+            # Цели фаз полёта: у точки может быть своя цель CL/K («на
+            # крейсере K≈20, на посадке CL≈1.2»). Нет своей — берётся
+            # глобальная из диалога оптимизации.
+            reason = ""
+            _cand_score = None
             if ev.get("ok") and not hard_block:
-                score = (ev["k_weighted"] - penalty
-                         - max(0.0, self.target_cl - ev["cl_weighted"]) * 10.0)
+                per_point = ev.get("per_point") or []
+                score = 0.0
+                w_sum = 0.0
+                for fp, pp in zip(self.flight_points, per_point):
+                    if not pp.get("ok"):
+                        continue
+                    w = max(0.0, float(getattr(fp, "weight", 1.0)))
+                    cl_t = getattr(fp, "target_cl", None)
+                    if cl_t is None:
+                        cl_t = self.target_cl
+                    k_t = getattr(fp, "target_k", None)
+                    if k_t is None:
+                        k_t = self.target_k
+                    # Отклонение CL от цели — жёсткий штраф в обе
+                    # стороны (раньше превышение цели поощрялось);
+                    # K — мягкий коридор ±20% вокруг цели.
+                    cl_pen = abs(pp["cl"] - float(cl_t)) * 10.0
+                    k_dev = max(0.0, abs(pp["k"] - float(k_t))
+                                - 0.2 * float(k_t))
+                    score += w * (pp["k"] - cl_pen - k_dev)
+                    w_sum += w
+                score = score / max(w_sum, 1e-9) - penalty
+                _cand_score = score
                 self.log_signal.emit(
                     f"  кандидат #{it + 1}: Cl={ev['cl_weighted']:.4f}, "
                     f"K={ev['k_weighted']:.2f}, штраф={penalty:.3f}, score={score:.3f}")
@@ -1555,6 +1597,7 @@ class OptimizationWorker(QThread):
                     best = dict(cand)
                     best["cl_weighted"] = ev["cl_weighted"]
                     best["k_weighted"] = ev["k_weighted"]
+                    best["score"] = score
             else:
                 reason = "жёсткое правило" if hard_block else "нет расчёта"
                 self.log_signal.emit(f"  кандидат #{it + 1} отклонён: {reason}.")
@@ -1567,7 +1610,8 @@ class OptimizationWorker(QThread):
                     "ok": bool(ev.get("ok")) and not hard_block,
                     "cl_weighted": ev.get("cl_weighted", 0.0),
                     "k_weighted": ev.get("k_weighted", 0.0),
-                    "rejected_reason": reason if (not ev.get("ok") or hard_block) else "",
+                    "score": _cand_score,
+                    "rejected_reason": reason,
                 })
             except Exception:
                 pass

@@ -3,24 +3,58 @@ from dataclasses import dataclass
 
 @dataclass
 class FlightPoint:
-    """Расчётная (полётная) точка многоточечной оптимизации."""
+    """Расчётная (полётная) точка многоточечной оптимизации.
+
+    ``target_cl`` / ``target_k`` — цели фазы полёта («на крейсере хочу
+    K ≥ 20, на посадке CL ≥ 1.2»): None — использовать глобальные цели
+    из диалога оптимизации. В score цели входят ПОСТРОЧНО: отклонение
+    CL точки от её цели штрафуется отдельно, поэтому крейсерская точка
+    не «перетягивает» посадочную.
+    """
     name: str = "Крейсер"
     aoa: float = 3.0
     weight: float = 1.0
     mach: float = 0.0
     altitude: float = 0.0
+    target_cl: object = None          # float или None (глобальная)
+    target_k: object = None           # float или None (глобальная)
 
     def to_dict(self):
         return dict(name=self.name, aoa=self.aoa, weight=self.weight,
-                    mach=self.mach, altitude=self.altitude)
+                    mach=self.mach, altitude=self.altitude,
+                    target_cl=self.target_cl, target_k=self.target_k)
 
     @staticmethod
     def from_dict(d):
-        return FlightPoint(**d)
+        known = {"name", "aoa", "weight", "mach", "altitude",
+                 "target_cl", "target_k"}
+        return FlightPoint(**{k: v for k, v in d.items() if k in known})
 
 
 # --- совместимые имена прежнего API ---
 OptimizationPoint = FlightPoint
+
+
+def phase_params(per_point):
+    """CL/K по фазам полёта из построчных результатов.
+
+    Точки опознаются по имени: «Посадка…»/«landing» → ``cl_landing``/
+    ``k_landing``, «Крейсер…»/«cruise» → ``cl_cruise``/``k_cruise``.
+    Эти ключи позволяют правилам-целям проверять посадочный Cl отдельно
+    от крейсерского (одного общего ``cl`` на все фазы недостаточно).
+    """
+    out = {}
+    for pp in per_point or []:
+        name = str(pp.get("name", "")).lower()
+        if not pp.get("ok"):
+            continue
+        if "посад" in name or "landing" in name:
+            out.setdefault("cl_landing", pp.get("cl"))
+            out.setdefault("k_landing", pp.get("k"))
+        if "крейс" in name or "cruise" in name:
+            out.setdefault("cl_cruise", pp.get("cl"))
+            out.setdefault("k_cruise", pp.get("k"))
+    return out
 
 
 def standard_cruise_points():
