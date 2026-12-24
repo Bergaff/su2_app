@@ -301,7 +301,8 @@ def build_balance_page(on_fill=None, on_add=None, on_remove=None,
 # Спецфункции: поляра и отчёты
 # ---------------------------------------------------------------------------
 
-def build_specials_page(on_polar=None, on_report=None, on_csv=None) -> tuple:
+def build_specials_page(on_polar=None, on_report=None, on_csv=None,
+                        on_mat=None) -> tuple:
     """Страница «Спецфункции»: поляра по точкам и отчёты по шаблону."""
     page = QWidget()
     lay = QVBoxLayout(page)
@@ -341,8 +342,15 @@ def build_specials_page(on_polar=None, on_report=None, on_csv=None) -> tuple:
         w["btn_csv"].clicked.connect(on_csv)
     f2.addRow("Шаблон:", w["template"])
     f2.addRow("Название проекта:", w["project_name"])
+    w["btn_mat"] = QPushButton("Выгрузить по углам атаки в .mat (MATLAB)")
+    w["btn_mat"].setToolTip(
+        "Файл .mat с массивами aoa, cl, cd, cm, k — для MATLAB/Octave/"
+        "Python (scipy.io.loadmat). Точки «Проверить» включаются.")
+    if on_mat:
+        w["btn_mat"].clicked.connect(on_mat)
     f2.addRow(w["btn_report"])
     f2.addRow(w["btn_csv"])
+    f2.addRow(w["btn_mat"])
     lay.addWidget(gb2)
 
     w["out"] = QTextEdit(); w["out"].setReadOnly(True)
@@ -528,16 +536,31 @@ def build_presets_page(on_export=None, on_import=None, on_apply=None) -> tuple:
     f.addRow(w["table"])
     lay.addWidget(gb)
 
-    row = QHBoxLayout()
+    # Кнопки в ДВУХ рядах одинаковой высоты: раньше пять кнопок в одном
+    # ряду налезали друг на друга и вылезали за поле на узком окне.
     w["btn_apply"] = QPushButton("Готово: Применить к проекту")
     w["btn_save"] = QPushButton("Сохранить как мой пресет")
     w["btn_delete"] = QPushButton("Удалить мой пресет")
     w["btn_export"] = QPushButton("Экспорт…")
     w["btn_import"] = QPushButton("Импорт…")
-    for b in (w["btn_apply"], w["btn_save"], w["btn_delete"],
-              w["btn_export"], w["btn_import"]):
-        row.addWidget(b)
-    lay.addLayout(row)
+    from PyQt5.QtWidgets import QGridLayout
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(8)
+    grid.setVerticalSpacing(6)
+    from PyQt5.QtWidgets import QSizePolicy
+    for i, b in enumerate((w["btn_apply"], w["btn_save"],
+                           w["btn_delete"])):
+        b.setMinimumHeight(30)
+        b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        grid.addWidget(b, 0, i)
+    for i, b in enumerate((w["btn_export"], w["btn_import"])):
+        b.setMinimumHeight(30)
+        b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        grid.addWidget(b, 1, i)
+    grid.setColumnStretch(0, 1)
+    grid.setColumnStretch(1, 1)
+    grid.setColumnStretch(2, 1)
+    lay.addLayout(grid)
 
     if on_apply:
         w["btn_apply"].clicked.connect(on_apply)

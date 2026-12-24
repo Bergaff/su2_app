@@ -1485,6 +1485,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # ================================================================
 
         self.btn_make_mesh = QPushButton("Построить расчётную сетку")
+        self.btn_make_mesh.setObjectName("buildMesh")
         self.btn_make_mesh.clicked.connect(self.make_mesh_from_bodies)
         lay8.addWidget(self.btn_make_mesh)
         self.btn_adapt_mesh = QPushButton("Адаптировать сетку (SU2_ADAPT)")
@@ -1764,6 +1765,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.rb_single.toggled.connect(self.update_mode_ui)
         self.rb_sweep.toggled.connect(self.update_mode_ui)
         self.btn_run = QPushButton("ЗАПУСТИТЬ РАСЧЁТ")
+        self.btn_run.setObjectName("run")
         self.btn_run.clicked.connect(self.start_calculation)
         self.btn_run.setEnabled(False)
         lay9.addWidget(self.btn_run)
@@ -1800,6 +1802,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.points_table.setToolTip(
             "Цели фазы полёта для оптимизации: «на крейсере K≈20, на "
             "посадке CL≈1.2». Пусто — берутся глобальные цели ниже.")
+        # Таблица растёт ВНИЗ при добавлении точек, а не прячется в
+        # прокрутку фиксированной высоты.
+        self.points_table.setSizeAdjustPolicy(
+            QTableWidget.AdjustToContentsAndHeaderHeight if hasattr(
+                QTableWidget, "AdjustToContentsAndHeaderHeight")
+            else QTableWidget.AdjustIgnored)
+        self.points_table.setMinimumHeight(120)
         mp_lay.addWidget(self.points_table)
         mp_btns = QHBoxLayout()
         btn_add_pt = QPushButton("Добавить точку")
@@ -2022,7 +2031,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.page_specials, self.sp_w = build_specials_page(
             on_polar=self.build_polar_from_results,
             on_report=self.export_analysis_report,
-            on_csv=self.export_polar_csv)
+            on_csv=self.export_polar_csv,
+            on_mat=self.export_results_mat)
         self.settings_stack.addWidget(self.page_specials)
         self.mb_w["table"].itemChanged.connect(self._balance_changed)
         self.mb_w["table"].model().rowsRemoved.connect(self._balance_changed)
@@ -4748,7 +4758,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                      QLabel, QSlider, QVBoxLayout)
         dlg = QDialog(self)
         dlg.setWindowTitle("Полигонов в «%s»" % body.get("name", "компонент"))
-        dlg.setMinimumWidth(420)
+        dlg.setMinimumWidth(460)
         lay = QVBoxLayout(dlg)
         info = QLabel("Сейчас граней: %d" % n0)
         lay.addWidget(info)
@@ -4759,56 +4769,147 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         lay.addWidget(slider)
         est = QLabel()
         lay.addWidget(est)
+        hint = QLabel("Модель в окне обновляется на ходу — двигайте "
+                      "ползунок и смотрите на компонент. «Сброс» вернёт "
+                      "как было.")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        # --- Живой предпросмотр: пересчёт поверхности с дебаунсом ----
+        original_mesh = body["mesh"]
+        original_path = body.get("path")
+        original_actor = body.get("actor")
+        preview = {"mesh": None, "target": None}
+        timer = QTimer(dlg)
+        timer.setSingleShot(True)
+
+        def _make_preview(target):
+            try:
+                simplified = self._simplify_preview(original_mesh, target)
+            except Exception as e:
+                est.setText("Предпросмотр не удался: %s" % e)
+                return
+            preview["mesh"] = simplified
+            preview["target"] = target
+            body["mesh"] = simplified
+            if body.get("actor"):
+                try:
+                    self.plotter.remove_actor(body["actor"])
+                except Exception:
+                    pass
+                body["actor"] = self.plotter.add_mesh(
+                    simplified, color=body.get("color", "white"),
+                    opacity=0.6, show_edges=self.model_edges)
+                if body.get("scene_hidden"):
+                    body["actor"].SetVisibility(False)
+                self.plotter.render()
 
         def _update():
             frac = slider.value() / 100.0
-            est.setText("Целевое число граней: ≈ %d (%d%% от текущего)"
-                        % (max(int(n0 * frac), 8), slider.value()))
+            target = max(int(n0 * frac), 8)
+            est.setText("Целевое число граней: ≈ %d (%d%% от текущего)%s"
+                        % (target, slider.value(),
+                           "  (посчитано: %d)" % preview["mesh"].n_cells
+                           if preview["mesh"] is not None
+                           and preview["target"] == target else ""))
+            timer.start(300)          # дебаунс: не пересчитывать на каждый тик
+        timer.timeout.connect(lambda: _make_preview(
+            max(int(n0 * slider.value() / 100.0), 8)))
         slider.valueChanged.connect(_update)
         _update()
-        lay.addWidget(QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel))
-        if dlg.exec_() != QDialog.Accepted:
-            return
-        self._simplify_to(body, max(int(n0 * slider.value() / 100.0), 8))
+        _make_preview(max(int(n0 * slider.value() / 100.0), 8))
 
-    def _simplify_to(self, body, target):
-        """Приводит поверхность компонента к ~target граням.
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        reset_btn = btns.addButton("Сброс", QDialogButtonBox.ResetRole)
+        # БАГФИКС: раньше кнопки не подключались к accept/reject —
+        # «ОК» не закрывал диалог и применение не срабатывало.
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+
+        def _restore(_=None):
+            body["mesh"] = original_mesh
+            if original_path:
+                body["path"] = original_path
+            if body.get("actor"):
+                try:
+                    self.plotter.remove_actor(body["actor"])
+                except Exception:
+                    pass
+            body["actor"] = original_actor
+            if original_actor is not None:
+                original_actor.SetVisibility(
+                    not body.get("scene_hidden", False))
+                self.plotter.render()
+            preview["mesh"] = None
+
+        def _on_reset():
+            slider.setValue(100)
+            _restore()
+            info.setText("Сейчас граней: %d" % int(original_mesh.n_cells))
+        if reset_btn is not None:
+            reset_btn.clicked.connect(_on_reset)
+        lay.addWidget(btns)
+        accepted = False
+        try:
+            accepted = dlg.exec_() == QDialog.Accepted
+        finally:
+            if not accepted:
+                _restore()
+            else:
+                preview["mesh"] = None     # актёра уже не трогаем
+        if not accepted:
+            return
+        target = max(int(n0 * slider.value() / 100.0), 8)
+        if preview["mesh"] is None or preview["target"] != target:
+            self._simplify_to(body, target)
+        else:
+            # Предпросмотр уже посчитал нужную поверхность — фиксируем её
+            # (сохранение STL, инвалидация сетки) без повторного расчёта.
+            self._simplify_finalize(body, preview["mesh"])
+
+    def _simplify_preview(self, mesh, target):
+        """Считает поверхность с ~target гранями (без записи и лога).
 
         Меньше — pyvista.decimate (сохраняет топологию), больше —
         trimesh.remesh.subdivide_to_size (дробит рёбра длиннее порога).
-        После операции проверяется замкнутость; незакрытые рёбра
-        печатаются в лог, чтобы пользователь знал о риске.
+        Используется живым предпросмотром диалога упрощения и самим
+        применением.
         """
+        n0 = int(mesh.n_cells)
+        if target < n0:
+            reduction = max(0.0, min(0.99, 1.0 - target / float(n0)))
+            simplified = decimate_keep_topology(mesh, reduction)
+            if simplified.n_cells > 10:
+                simplified = simplified.smooth(n_iter=3,
+                                               relaxation_factor=0.05)
+        else:
+            import trimesh
+            faces = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
+            tm = trimesh.Trimesh(
+                vertices=np.asarray(mesh.points, dtype=float),
+                faces=np.asarray(faces, dtype=np.int64),
+                process=False)
+            factor = target / float(max(n0, 1))
+            edges = tm.edges_unique_length
+            max_edge = float(np.median(edges)) / max(np.sqrt(factor), 1e-3)
+            v, f = trimesh.remesh.subdivide_to_size(
+                tm.vertices, tm.faces, max_edge=max_edge, max_iter=12)
+            simplified = pv.PolyData(np.asarray(v, dtype=float),
+                                     np.hstack([np.full((len(f), 1), 3),
+                                                np.asarray(f, np.int64)]))
+        simplified.clean(tolerance=1e-7)
+        return simplified
+
+    def _simplify_finalize(self, body, simplified):
+        """Фиксирует посчитанную поверхность: STL, актёр, инвалидация."""
         mesh = body["mesh"]
         n0 = int(mesh.n_cells)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            if target < n0:
-                reduction = max(0.0, min(0.99, 1.0 - target / float(n0)))
-                simplified = decimate_keep_topology(mesh, reduction)
-                if simplified.n_cells > 10:
-                    simplified = simplified.smooth(n_iter=3,
-                                                   relaxation_factor=0.05)
-            else:
-                import trimesh
-                faces = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
-                tm = trimesh.Trimesh(
-                    vertices=np.asarray(mesh.points, dtype=float),
-                    faces=np.asarray(faces, dtype=np.int64),
-                    process=False)
-                factor = target / float(max(n0, 1))
-                edges = tm.edges_unique_length
-                max_edge = float(np.median(edges)) / max(np.sqrt(factor), 1e-3)
-                v, f = trimesh.remesh.subdivide_to_size(
-                    tm.vertices, tm.faces, max_edge=max_edge, max_iter=12)
-                simplified = pv.PolyData(np.asarray(v, dtype=float),
-                                         np.hstack([np.full((len(f), 1), 3),
-                                                    np.asarray(f, np.int64)]))
-            simplified.clean(tolerance=1e-7)
-            self.log_text.append(
-                "Готово: «%s»: %d → %d граней" % (body.get("name", ""), n0,
-                                                  simplified.n_cells))
+            if simplified.n_cells != n0:
+                self.log_text.append(
+                    "Готово: «%s»: %d → %d граней" % (body.get("name", ""), n0,
+                                                      simplified.n_cells))
             _open = getattr(simplified, "n_open_edges", 0)
             if _open:
                 self.log_text.append(
@@ -4835,6 +4936,19 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append("Внимание: упрощение не удалось: %s" % e)
         finally:
             QApplication.restoreOverrideCursor()
+
+    def _simplify_to(self, body, target):
+        """Приводит поверхность компонента к ~target граням и фиксирует.
+
+        Незакрытые рёбра печатаются в лог, чтобы пользователь знал о
+        риске перед объединением тел.
+        """
+        try:
+            simplified = self._simplify_preview(body["mesh"], target)
+        except Exception as e:
+            self.log_text.append("Внимание: упрощение не удалось: %s" % e)
+            return
+        self._simplify_finalize(body, simplified)
 
     def simplify_geometry(self, level="medium"):
         idx = self.bodies_table.currentRow()
@@ -5950,6 +6064,58 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # =============================================================
     # РАСЧЁТ
     # =============================================================
+    # ------------------------------------------------------------------
+    # Пропуск уже посчитанных точек серии (sweep)
+    # ------------------------------------------------------------------
+    def _sweep_signature(self):
+        """Подпись условий, влияющих на результат серии.
+
+        Меняется скорость/высота/Mach/скольжение/решатель/турбомодель/
+        качество сетки/симметрия/сетка сама — прежние точки считаться
+        «уже посчитанными» перестают.
+        """
+        try:
+            phys = self.get_physics()
+            st = os.stat(MESH_FILE)
+            return (
+                self.get_solver(),
+                (self.get_turb_model()
+                 if hasattr(self, "get_turb_model") else ""),
+                self.combo_mesh_quality.currentText(),
+                round(float(phys.get("speed", 0)), 3),
+                round(float(phys.get("altitude", 0)), 2),
+                round(float(phys.get("mach", 0)), 4),
+                round(float(phys.get("beta", 0)), 3),
+                bool(getattr(self, "chk_use_ramp_aoa", None)
+                     and self.chk_use_ramp_aoa.isChecked()),
+                bool(getattr(self, "chk_cfl_aggressive", None)
+                     and self.chk_cfl_aggressive.isChecked()),
+                tuple(self.get_symmetry_plane_axes())
+                if hasattr(self, "get_symmetry_plane_axes") else (),
+                int(st.st_mtime), int(st.st_size),
+            )
+        except Exception:
+            return None
+
+    def _sweep_computed_aoa(self, aoa_list):
+        """Углы из серии, уже посчитанные с ТЕМ ЖЕ набором настроек."""
+        sig = self._sweep_signature()
+        if sig is None or sig != getattr(self, "_last_sweep_sig", None):
+            return []
+        have = set()
+        for r in range(self.table.rowCount()):
+            if self.table.isRowHidden(r):
+                continue
+            status = self.table.item(r, 5)
+            if status is not None and status.data(Qt.UserRole) is False:
+                continue
+            it = self.table.item(r, 0)
+            try:
+                have.add(round(float(str(it.text()).replace(",", ".")), 2))
+            except (TypeError, ValueError):
+                continue
+        return [a for a in aoa_list if round(a, 2) in have]
+
     def start_calculation(self, checked=False, plan=None):
         if self.session_runner and self.session_runner.isRunning():
             QMessageBox.information(self, "Расчёт", "Уже запущена серия.")
@@ -6074,8 +6240,49 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if not aoa_list:
             QMessageBox.warning(self, "Углы атаки", "Проверьте начало и конец диапазона.")
             return
+        # Пропуск уже посчитанных точек: пользователь добавил углы или
+        # перезапустил серию — не гонять заново то, что сошлось.
+        keep_rows = False
+        if mode == "sweep" and not plan:
+            computed = self._sweep_computed_aoa(aoa_list)
+            if computed and len(computed) == len(aoa_list):
+                self.log_text.append(
+                    "Все точки серии уже посчитаны с теми же настройками — "
+                    "запуск не нужен. Поляра: «Построить поляру по таблице "
+                    "результатов».")
+                return
+            if computed:
+                box = QMessageBox(self)
+                box.setWindowTitle("Точки уже посчитаны")
+                box.setIcon(QMessageBox.Question)
+                box.setText(
+                    "Посчитаны с теми же настройками: %s."
+                    % ", ".join("%g°" % a for a in computed))
+                btn_skip = box.addButton(
+                    "Досчитать остальные", QMessageBox.AcceptRole)
+                btn_all = box.addButton(
+                    "Пересчитать всё", QMessageBox.DestructiveRole)
+                box.addButton("Отмена", QMessageBox.RejectRole)
+                box.exec_()
+                clicked = box.clickedButton()
+                if clicked is btn_all:
+                    pass
+                elif clicked is btn_skip:
+                    aoa_list = [a for a in aoa_list
+                                if round(a, 2) not in
+                                {round(c, 2) for c in computed}]
+                    keep_rows = True      # прежние строки остаются в таблице
+                else:
+                    return
         self._store_run()
-        self._clear_results()
+        self._last_sweep_sig = (self._sweep_signature()
+                                if mode == "sweep" and not plan else None)
+        if keep_rows:
+            self.log_text.append(
+                "Пропущены посчитанные точки: %d осталось досчитать."
+                % len(aoa_list))
+        else:
+            self._clear_results()
         self.session = CalculationSession(WORK_DIR_BASE)
         self._stale_flow_session = None
         # Запоминаем качество сетки — это влияет на INNER_ITER в config.cfg
@@ -6237,10 +6444,30 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.lbl_su2_status.setStyleSheet("color: #2E5A78; font-style: italic;")
 
     def pause_calculation(self):
-        if self.session_runner and self.session_runner.isRunning():
-            self.log_text.append("Запрошена пауза...")
-            self.btn_pause.setEnabled(False)
-            self.session_runner.request_pause()
+        if not (self.session_runner and self.session_runner.isRunning()):
+            return
+        # Предупреждение: пауза мягкая, ядра менять можно и на ходу.
+        box = QMessageBox(self)
+        box.setWindowTitle("Пауза расчёта")
+        box.setIcon(QMessageBox.Information)
+        box.setText(
+            "Пауза вступит в силу после завершения ТЕКУЩЕЙ точки — "
+            "процесс не обнулится, посчитанные точки сохранятся.\n\n"
+            "Число ядер можно изменить прямо во время расчёта (поле CPU "
+            "в Solver Settings подхватится с текущей точки) или на "
+            "паузе — тогда новая точка стартует уже с новым числом "
+            "ядер.\n\nПрервать текущую точку сразу — кнопка «Остановить» "
+            "(текущая точка пересчитается заново при продолжении).")
+        box.addButton("Поставить паузу", QMessageBox.AcceptRole)
+        btn_cancel = box.addButton("Не паузить", QMessageBox.RejectRole)
+        box.exec_()
+        if box.clickedButton() is btn_cancel:
+            return
+        self.log_text.append(
+            "Запрошена пауза: применится после текущей точки; посчитанное "
+            "не теряется. Ядра можно изменить на паузе или на ходу.")
+        self.btn_pause.setEnabled(False)
+        self.session_runner.request_pause()
 
     def resume_calculation(self):
         session = CalculationSession(WORK_DIR_BASE)
@@ -6291,7 +6518,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._clock_end()
         self.lbl_su2_status.setText("На паузе")
         self.lbl_su2_status.setStyleSheet("color: orange; font-weight: bold;")
-        self.log_text.append("Сессия на паузе. Можно продолжить или отменить.")
+        self.log_text.append(
+            "Сессия на паузе. Можно продолжить или отменить. Пока пауза — "
+            "можно изменить число ядер: при «Продолжить» новая точка "
+            "стартует с новым значением. Пауза безопасна между точками: "
+            "посчитанные точки сохранены в сессии.")
         if not self.project_saved:
             reply = QMessageBox.question(
                 self, "Сохранить проект",
@@ -7835,6 +8066,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # =============================================================
     # ТОЧКИ ОПТИМИЗАЦИИ
     # =============================================================
+    def _fit_points_table_height(self):
+        """Высота таблицы точек = по числу строк (растёт вниз)."""
+        t = self.points_table
+        grow = t.verticalHeader().defaultSectionSize() * max(
+            t.rowCount(), 1) + 2 * t.frameWidth() + 6
+        t.setMinimumHeight(min(max(grow, 120), 460))
+
     def add_opt_point(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Новая расчётная точка")
@@ -7861,6 +8099,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.points_table.setItem(row, 2, QTableWidgetItem(f"{weight_spin.value():.2f}"))
             self.points_table.setItem(row, 3, QTableWidgetItem(f"{cl_spin.value():.2f}"))
             self.points_table.setItem(row, 4, QTableWidgetItem(f"{k_spin.value():.1f}"))
+            self._fit_points_table_height()
 
     def _get_opt_points(self):
         from optimization.multipoint import FlightPoint
@@ -7904,6 +8143,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.points_table.setItem(row, 0, QTableWidgetItem(name))
             self.points_table.setItem(row, 1, QTableWidgetItem(f"{aoa:.2f}"))
             self.points_table.setItem(row, 2, QTableWidgetItem(f"{weight:.2f}"))
+            self.points_table.setItem(row, 3, QTableWidgetItem("0.45"))
+            self.points_table.setItem(row, 4, QTableWidgetItem("15.0"))
+        self._fit_points_table_height()
 
     # =============================================================
     # МЕХАНИЗАЦИЯ / KINK
@@ -8885,9 +9127,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             result_queue.put({"error": "%s: %s" % (type(e).__name__, e)})
 
     def mcp_show_agent_config(self):
-        """Диалог с готовым конфигом для агентов (Claude, DeepSeek, …)."""
-        port = int(getattr(self, "_mcp_tcp", None).port
-                   if getattr(self, "_mcp_tcp", None) else 8765)
+        """Пошаговая инструкция + готовый конфиг для ИИ-агентов.
+
+        Кнопки: сохранить конфиг в файл (его можно «импортировать» в
+        агенте), скопировать в буфер, открыть папку моста.
+        """
+        tcp = getattr(self, "_mcp_tcp", None)
+        port = int(tcp.port if tcp else 8765)
         # Путь к мосту: в исходниках — <проект>/mcp/bridge.py; в exe-
         # сборке — _internal/mcp/bridge.py (копируется build_exe).
         root = (os.path.dirname(sys.executable)
@@ -8907,15 +9153,80 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 }
             }
         }
-        text = json.dumps(cfg, ensure_ascii=False, indent=2)
-        QMessageBox.information(
-            self, "Подключение ИИ-агентов (MCP)",
-            "Сервер запущен на 127.0.0.1:%d.\n\n"
-            "Агенты подключаются stdio-мостом mcp/bridge.py (порт выше); "
-            "на машине с агентом нужен Python 3.9+.\n"
-            "Секция для конфига агента (Claude Desktop — "
-            "claude_desktop_config.json; DeepSeek/Cline — аналогично):\n\n%s"
-            % (port, text))
+        cfg_text = json.dumps(cfg, ensure_ascii=False, indent=2)
+
+        from PyQt5.QtWidgets import (QDialog, QDialogButtonBox,
+                                     QPlainTextEdit, QPushButton,
+                                     QVBoxLayout)
+        from mcp.server import TOOL_REGISTRY
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Подключение ИИ-агента (MCP)")
+        dlg.setMinimumSize(640, 480)
+        lay = QVBoxLayout(dlg)
+        steps = QLabel(
+            "Сервер работает: 127.0.0.1:%d (инструментов: %d).\n\n"
+            "1. На машине, где запущен агент, нужен Python 3.9+ (мост "
+            "mcp/bridge.py — один файл, без библиотек).\n"
+            "2. Сохраните конфиг кнопкой ниже или скопируйте его.\n"
+            "3. Claude Desktop: Settings → Developer → Edit Config — "
+            "вставьте секцию в claude_desktop_config.json и "
+            "перезапустите приложение.\n"
+            "   DeepSeek/Cline и другие MCP-клиенты: тот же JSON в их "
+            "настройках MCP-серверов («импорт файла» = указать "
+            "сохранённый файл).\n"
+            "4. В агенте спросите: «Какие инструменты AeroOpt доступны?» "
+            "— список придёт из программы. Дальше агент сам задаст "
+            "правила по вашему разговору и запустит прогоны."
+            % (port, len(TOOL_REGISTRY)))
+        steps.setWordWrap(True)
+        lay.addWidget(steps)
+        edit = QPlainTextEdit()
+        edit.setPlainText(cfg_text)
+        edit.setReadOnly(True)
+        lay.addWidget(edit)
+
+        btn_row = QHBoxLayout()
+        btn_save = QPushButton("Сохранить конфиг в файл…")
+        btn_copy = QPushButton("Копировать")
+        btn_open = QPushButton("Открыть папку моста")
+        btn_row.addWidget(btn_save)
+        btn_row.addWidget(btn_copy)
+        btn_row.addWidget(btn_open)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+
+        close_btns = QDialogButtonBox(QDialogButtonBox.Close)
+        close_btns.rejected.connect(dlg.reject)
+        lay.addWidget(close_btns)
+
+        def _save():
+            path, _f = QFileDialog.getSaveFileName(
+                dlg, "Сохранить конфиг MCP", "aeroopt_mcp.json",
+                "JSON (*.json)")
+            if not path:
+                return
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(cfg_text)
+            self.log_text.append("Конфиг MCP сохранён: %s" % path)
+            QMessageBox.information(
+                dlg, "Конфиг сохранён",
+                "Файл: %s\n\nВ агенте выберите «импортировать "
+                "конфиг/JSON» и укажите этот файл." % path)
+
+        def _copy():
+            QApplication.clipboard().setText(cfg_text)
+            self.log_text.append("Конфиг MCP скопирован в буфер обмена")
+
+        def _open_folder():
+            from PyQt5.QtCore import QUrl
+            from PyQt5.QtGui import QDesktopServices
+            QDesktopServices.openUrl(
+                QUrl.fromLocalFile(os.path.dirname(bridge)))
+
+        btn_save.clicked.connect(_save)
+        btn_copy.clicked.connect(_copy)
+        btn_open.clicked.connect(_open_folder)
+        dlg.exec_()
 
     def mcp_handlers(self):
         """Инструменты MCP → методы окна (словарь строится на экземпляре)."""
@@ -8938,14 +9249,22 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # СПЕЦФУНКЦИИ: ПОЛЯРА И ОТЧЁТЫ (ТЗ)
     # =============================================================
     def _results_rows(self) -> list:
-        """Строки таблицы результатов → list[dict] для постобработки."""
+        """Строки таблицы результатов → list[dict] для постобработки.
+
+        Несошедшиеся точки (статус «Проверить») НЕ выбрасываются, если
+        коэффициенты посчитаны: SU2 сохраняет их и по недосошедшемуся
+        прогону («Достигнут лимит итераций… Коэффициенты сохранены для
+        проверки»). Флаг ``converged`` идёт рядом, чтобы поляра/отчёт
+        могли пометить такие точки приближёнными. Отбрасываются только
+        строки с ошибкой расчёта или без чисел.
+        """
         rows = []
         for r in range(self.table.rowCount()):
             if "mode_box" in vars(self) and self.table.isRowHidden(r):
                 continue
             status = self.table.item(r, 5)
-            if status and (status.data(Qt.UserRole) is False or status.text() not in ("OK", "Вручную")):
-                continue
+            if status is not None and status.data(Qt.UserRole) is False:
+                continue          # ошибка расчёта — коэффициентов нет
 
             def value(column):
                 item = self.table.item(r, column)
@@ -8960,7 +9279,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             try:
                 aoa, cl, cd = (float(value(c)) for c in range(3))
                 if cd > 0 and all(map(math.isfinite, (aoa, cl, cd))):
-                    rows.append(dict(aoa=aoa, cl=cl, cd=cd, cm=value(3)))
+                    rows.append(dict(aoa=aoa, cl=cl, cd=cd, cm=value(3),
+                                     converged=(status is None
+                                                or status.text() != "Проверить")))
             except (TypeError, ValueError):
                 continue
         return rows
@@ -8980,10 +9301,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         rows = self._results_rows()
         if len(rows) < 3:
             raise ValueError(
-                "в таблице результатов меньше трёх точек с корректными данными — поляру не "
-                "построить. Сначала выполните расчёт по нескольким углам "
-                "атаки.")
-        polar = build_polar(rows)
+                "в таблице результатов меньше трёх точек с коэффициентами "
+                "(сейчас %d) — поляру не построить. Выполните расчёт по "
+                "нескольким углам атаки; точки со статусом «Проверить» "
+                "учитываются как приближённые." % len(rows))
+        polar = build_polar(rows, include_non_converged=True)
         chars = integrated_characteristics(
             polar, self._aspect_ratio_from_ui(),
             weight_n=self.sp_w["weight"].value() * 9.80665,
@@ -9027,6 +9349,32 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                              f"e={ch.get('oswald_e') and round(ch['oswald_e'], 3)}, "
                              f"Cl_max={ch.get('cl_max') and round(ch['cl_max'], 3)}")
 
+    def export_results_mat(self):
+        """Экспорт по углам атаки в MATLAB .mat (aoa, cl, cd, cm, k)."""
+        rows = self._results_rows()
+        if not rows:
+            self.sp_w["out"].setText(
+                "Внимание: Нет данных для экспорта — выполните расчёт по "
+                "нескольким углам атаки.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить .mat", "polar.mat", "MATLAB (*.mat)")
+        if not path:
+            return
+        try:
+            from postprocessing.report import export_mat
+            meta = {"mach": self.sp_w["mach"].value(),
+                    "rho": self.sp_w["rho"].value(),
+                    "s_ref": self.sp_w["s_ref"].value(),
+                    "weight_kgs": self.sp_w["weight"].value(),
+                    "span_m": self._report_span()}
+            export_mat(path, rows, meta=meta)
+            self.log_text.append("Экспорт .mat сохранён: %s" % path)
+            self.sp_w["out"].append("\nСохранено: %s" % path)
+        except Exception as e:
+            self.sp_w["out"].append(
+                "\nВнимание: Не удалось сохранить .mat: %s" % e)
+
     def export_polar_csv(self):
         """Экспорт поляры в CSV (разделитель «;», UTF-8 BOM для Excel)."""
         rows = self._results_rows()
@@ -9039,7 +9387,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return
         try:
             from postprocessing.report import export_csv
-            export_csv(path, rows)
+            export_csv(path, rows, include_non_converged=True)
             self.log_text.append(f"Поляра сохранена: {path}")
             self.sp_w["out"].append(f"\nСохранено: {path}")
         except Exception as e:
@@ -9201,17 +9549,22 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def export_analysis_report(self):
         """Отчёт: HTML / TXT / Word / PDF + выбор разделов и рисунка."""
         rows = self._results_rows()
+        if not rows:
+            self.sp_w["out"].setText(
+                "Внимание: В таблице результатов нет точек с "
+                "коэффициентами — отчёт не сформировать. Выполните расчёт.")
+            return
         if len(rows) < 3:
             self.sp_w["out"].setText(
-                "Внимание: В таблице результатов меньше трёх точек с корректными данными — отчёт не "
-                "сформировать.")
-            return
+                "Внимание: точек с коэффициентами %d — отчёт соберётся из "
+                "того, что есть (полярные графики будут пропущены)." % len(rows))
         picked = self._ask_report_options()
         if picked is None:
             return
         ext, wanted_sections, with_figure = picked
         try:
-            from postprocessing.report import export_csv, render_html, make_report
+            from postprocessing.report import (export_csv, render_html,
+                                               make_report, export_mat)
             from postprocessing.exports import document
             path, _ = QFileDialog.getSaveFileName(
                 self, "Сохранить отчёт", "report" + ext,
@@ -9276,7 +9629,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     text += "\n\n(Рисунков в TXT нет — выберите HTML/Word/PDF.)"
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
-                export_csv(csv_path, rows)
+                export_csv(csv_path, rows, include_non_converged=True)
             self.log_text.append(f"Отчёт сохранён: {path}")
             self.sp_w["out"].append(f"\nОтчёт: {path}"
                                     + (f"\nПоляра: {csv_path}"

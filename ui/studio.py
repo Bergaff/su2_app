@@ -408,20 +408,20 @@ def theme_styles(dark):
         QPushButton:hover {{background:{selected};border-color:{accent}}}
         QToolButton {{padding:5px; border:0px; background:transparent; color:{ink}; border-radius:4px;font-size:12px}}
         QToolButton::menu-indicator {{width:0}}
-        QToolButton[stage], QToolButton#buildMesh, QToolButton#run {{min-height:22px;border-radius:7px; padding:4px 5px; font-weight:600; border:1px solid transparent}}
-        QToolButton[stage="waiting"], QToolButton#buildMesh:disabled, QToolButton#run:disabled {{background:{soft};color:{"#afbfce" if dark else "#4a6073"}}}
+        QToolButton[stage], QToolButton#buildMesh, QToolButton#run, QPushButton#buildMesh, QPushButton#run {{min-height:22px;border-radius:7px; padding:4px 5px; font-weight:600; border:1px solid transparent}}
+        QToolButton[stage="waiting"], QToolButton#buildMesh:disabled, QToolButton#run:disabled, QPushButton#buildMesh:disabled, QPushButton#run:disabled {{background:{soft};color:{"#afbfce" if dark else "#4a6073"}}}
         QToolButton[stage="ready"] {{background:{selected};color:{accent}}}
         QToolButton[stage]:hover, QToolButton[stage]:focus {{border-color:{accent};color:{accent}}}
         QToolButton[stage="active"] {{background:#08776c;color:white}}
         QToolButton[stage="active"]:hover {{background:#09635a;color:white}}
         QToolButton[stage]:pressed {{background:#064f4a;color:white}}
-        QToolButton#buildMesh:enabled {{background:{selected};color:{accent};
+        QToolButton#buildMesh:enabled, QPushButton#buildMesh:enabled {{background:{selected};color:{accent};
             border:1.8px solid {accent}; font-weight:800; padding:4px 12px; min-width:92px}}
-        QToolButton#buildMesh:enabled:hover, QToolButton#buildMesh:enabled:focus {{background:{accent};color:white}}
-        QToolButton#buildMesh:enabled:pressed {{background:#064f4a;color:white}}
-        QPushButton#primary, QToolButton#run:enabled {{background:#08776c;color:white;
+        QToolButton#buildMesh:enabled:hover, QToolButton#buildMesh:enabled:focus, QPushButton#buildMesh:enabled:hover, QPushButton#buildMesh:enabled:focus {{background:{accent};color:white}}
+        QToolButton#buildMesh:enabled:pressed, QPushButton#buildMesh:enabled:pressed {{background:#064f4a;color:white}}
+        QPushButton#primary, QToolButton#run:enabled, QPushButton#run:enabled {{background:#08776c;color:white;
             border:1.8px solid #065f56; font-weight:800; padding:4px 12px; min-width:96px}}
-        QToolButton#run:enabled:hover {{background:#0a8f81}}
+        QToolButton#run:enabled:hover, QPushButton#run:enabled:hover, QPushButton#run:enabled:focus {{background:#0a8f81}}
         QToolButton:disabled {{color:#8393a2}}
         QFrame#invitation {{background:{selected}}}
         {scroll_css}

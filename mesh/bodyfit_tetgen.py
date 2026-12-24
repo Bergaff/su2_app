@@ -1186,6 +1186,7 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                            min_ratio=2.0, max_volume=None,
                            min_recovery=DEFAULT_MIN_RECOVERY, log=print,
                            target_edge=None, max_surface_faces=400_000,
+                           refine_face_budget=120_000,
                            size_field=False, domain=None, tetgen_only=False):
     """Построить телообтекающую сетку.
 
@@ -1263,14 +1264,28 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
         _sr = _load_surface_refine()
         if _sr is not None:
             try:
-                v2, f2, info = _sr.refine_to_edge_length(
+                # Бюджет граней: на грубом STL мелкий шаг даёт 400k+
+                # поверхностных граней и объёмная сетка строится десятки
+                # минут. Шаг подгоняется так, чтобы вышло ~refine_face_budget
+                # граней — быстро и без «предела не выдержан».
+                h_use, est, fitted = _sr.fit_refine_step(
                     body_pts, body_faces, target_edge,
+                    refine_face_budget)
+                if fitted:
+                    log("   Внимание: шаг %.4f м дал бы ≈%d граней — "
+                        "ограничиваю до %.4f м (≈%d граней), чтобы "
+                        "объёмная сетка не строилась десятки минут"
+                        % (target_edge, est, h_use,
+                           _sr.estimate_refined_faces(body_pts, body_faces,
+                                                      h_use)))
+                v2, f2, info = _sr.refine_to_edge_length(
+                    body_pts, body_faces, h_use,
                     max_faces=max_surface_faces)
                 log("   Поверхность уплотнена до шага %.4f м: %d -> %d граней"
-                    % (target_edge, len(body_faces), len(f2)))
+                    % (h_use, len(body_faces), len(f2)))
                 if info.get("capped"):
                     log("   Внимание: достигнут предел %d граней, шаг %.4f м "
-                        "не выдержан" % (max_surface_faces, target_edge))
+                        "не выдержан" % (max_surface_faces, h_use))
                 body_pts, body_faces = v2, f2
             except Exception as e:
                 log("   Внимание: уплотнить поверхность не удалось (%s), "

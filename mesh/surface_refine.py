@@ -458,3 +458,40 @@ def target_field_from_bodies(vertices, faces, bodies, divisor=3.0,
 
     out = np.where(np.isfinite(tgt), tgt, cap if default is None else default)
     return np.clip(out, 1e-6, cap)
+
+
+def estimate_refined_faces(vertices, faces, target_edge):
+    """Оценка числа граней после refine_to_edge_length(v, f, target_edge).
+
+    Каждая грань дробится примерно на ceil(макс_ребро/шаг)^2 потомков.
+    Оценка завышает на дроблении тонких треугольников, но для подгонки
+    шага под бюджет граней этого достаточно (ошибка в 1.5–2 раза).
+    """
+    v = np.asarray(vertices, dtype=float)
+    f = np.asarray(faces, dtype=np.int64)
+    if len(f) == 0 or float(target_edge) <= 0:
+        return len(f)
+    e = np.stack([
+        np.linalg.norm(v[f[:, 1]] - v[f[:, 0]], axis=1),
+        np.linalg.norm(v[f[:, 2]] - v[f[:, 1]], axis=1),
+        np.linalg.norm(v[f[:, 0]] - v[f[:, 2]], axis=1),
+    ], axis=1)
+    per_face = np.ceil(e.max(axis=1) / float(target_edge)).clip(min=1)
+    return int((per_face ** 2).sum())
+
+
+def fit_refine_step(vertices, faces, target_edge, face_budget):
+    """Подгоняет шаг уплотнения под бюджет граней ДО дробления.
+
+    Грубый STL (например, официальный 508-гранный профиль) с мелким
+    шагом взрывается до сотен тысяч граней: объёмная сетка на таком
+    строится десятки минут. Возврат: (шаг, оценка_граней, подогнан).
+    """
+    target_edge = float(target_edge)
+    est = estimate_refined_faces(vertices, faces, target_edge)
+    if est <= float(face_budget):
+        return target_edge, est, False
+    h = target_edge * float(np.sqrt(est / float(face_budget)))
+    h = max(h, target_edge)
+    est2 = estimate_refined_faces(vertices, faces, h)
+    return h, est2, True

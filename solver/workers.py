@@ -987,9 +987,12 @@ class SessionRunner(QThread):
 
     # ------------------------------------------------------------------
     def request_pause(self):
+        """Мягкая пауза: вступает в силу ПОСЛЕ текущей точки.
+
+        Текущий расчёт SU2 не прерывается — прогресс не теряется («не
+        обнуляется»). Жёсткое прерывание делает request_cancel.
+        """
         self._pause_requested = True
-        if self._worker is not None:
-            self._worker.stop()
 
     def request_cancel(self):
         self._cancel_requested = True
@@ -1288,11 +1291,17 @@ class SessionRunner(QThread):
                        "stopped": False}
 
             self._worker = None
-            if self._pause_requested or self._cancel_requested or res.get("stopped"):
+            # Мягкая пауза: точка завершилась нормально — результат
+            # СОХРАНЯЕМ (прогресс не обнуляется), пауза вступит в силу
+            # перед следующей точкой (проверка в начале цикла).
+            if res.get("stopped"):
                 sess.save()
                 if self._pause_requested and not self._cancel_requested:
                     sess.mark_paused()
                     self.paused_signal.emit()
+                return
+            if self._cancel_requested:
+                sess.save()
                 return
 
             for key in ("speed", "altitude", "beta", "rho", "mach"):

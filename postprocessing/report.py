@@ -172,9 +172,39 @@ def render_html(results: Sequence[dict], **kw) -> str:
 # CSV
 # ---------------------------------------------------------------------------
 
-def export_csv(path: str, results: Sequence[dict]) -> str:
+def export_mat(path: str, results: Sequence[dict],
+               meta=None) -> str:
+    """Экспорт по углам атаки в MATLAB .mat (aoa, cl, cd, cm, k).
+
+    Приближённые точки (статус «Проверить») включаются — отчёт по
+    недосошедшемуся прогону нужен пользователю. ``meta`` — скаляры
+    (mach, rho, s_ref, …) записываются как переменные файла.
+    """
+    import numpy as np
+    from scipy.io import savemat
+    polar = build_polar(results, include_non_converged=True)
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    if not path.lower().endswith(".mat"):
+        path += ".mat"
+    data = {}
+    for key in ("aoa", "cl", "cd", "k", "cm"):
+        arr = polar.get(key)
+        if arr is not None:
+            data[key] = np.asarray(arr, dtype=float).reshape(-1, 1)
+    for key, val in (meta or {}).items():
+        try:
+            data[str(key)] = float(val)
+        except (TypeError, ValueError):
+            continue
+    savemat(path, data)
+    return path
+
+
+def export_csv(path: str, results: Sequence[dict],
+               include_non_converged: bool = False) -> str:
     """Экспорт поляры в CSV (α, Cl, Cd, K, Cm). Возвращает путь."""
-    polar = build_polar(results)
+    polar = build_polar(results, include_non_converged=include_non_converged)
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
     buf = io.StringIO()
