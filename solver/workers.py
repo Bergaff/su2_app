@@ -515,6 +515,7 @@ class SU2Worker:
         self.log_cb = log_cb or (lambda m: None)
         self.progress_cb = progress_cb or (lambda p: None)
         self._stop = False
+        self._case_counter = int(time.time() * 10) % 100000
         self._tail = []
         self.live_cb = None
         self.cpu_limit = None
@@ -1347,6 +1348,8 @@ class OptimizationWorker(QThread):
                  candidates=None, cpu_cores=1, use_symmetry=False,
                  symmetry_planes=None):
         super().__init__(parent)
+        # Уникальные кейс-папки в пределах сессии (см. _evaluate).
+        self._case_counter = int(time.time() * 10) % 100000
         self.target_cl = target_cl
         self.target_k = target_k
         self.physics = physics
@@ -1449,8 +1452,12 @@ class OptimizationWorker(QThread):
         for p_i, fp in enumerate(self.flight_points):
             if self._stop:
                 break
+            # Уникальная папка на кандидата/точку: id()%1000 давал
+            # коллизии (разные кандидаты — одна папка в пределах сессии).
             case_dir = os.path.join(
-                WORK_DIR_BASE, f"OPT_P{id(cand) % 1000}_{p_i}")
+                WORK_DIR_BASE, "OPT_%d_P%d"
+                % (self._case_counter, p_i))
+            self._case_counter += 1
             os.makedirs(case_dir, exist_ok=True)
             try:
                 mesh_dst = os.path.join(case_dir, "mesh.su2")
