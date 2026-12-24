@@ -286,6 +286,8 @@ def build():
         *(["--icon=" + icon] if os.path.exists(icon) else []),
         # Каталог иконок в сборку: окно загружает QIcon в рантайме
         # (в onedir-сборке PyInstaller кладёт данные в _internal).
+        # MCP: stdio-мост нужен агентам рядом с exe (_internal/mcp)
+        *(["--add-data=" + os.path.join(project_root, "mcp") + os.pathsep + "mcp"] if os.path.isdir(os.path.join(project_root, "mcp")) else []),
         *(["--add-data=" + os.path.join(project_root, "assets") + os.pathsep + "assets"]
           if os.path.isdir(os.path.join(project_root, "assets")) else []),
         # Only the public verification key is bundled.

@@ -8888,16 +8888,22 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         """Диалог с готовым конфигом для агентов (Claude, DeepSeek, …)."""
         port = int(getattr(self, "_mcp_tcp", None).port
                    if getattr(self, "_mcp_tcp", None) else 8765)
+        # Путь к мосту: в исходниках — <проект>/mcp/bridge.py; в exe-
+        # сборке — _internal/mcp/bridge.py (копируется build_exe).
+        root = (os.path.dirname(sys.executable)
+                if getattr(sys, "frozen", False)
+                else os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__))))
+        bridge = os.path.join(root, "mcp", "bridge.py")
+        if not os.path.isfile(bridge) and getattr(sys, "frozen", False):
+            internal = os.path.join(root, "_internal", "mcp", "bridge.py")
+            if os.path.isfile(internal):
+                bridge = internal
         cfg = {
             "mcpServers": {
                 "aeroopt": {
-                    "command": sys.executable if not getattr(sys, "frozen", False)
-                    else "python",
-                    "args": [
-                        os.path.join(os.path.dirname(os.path.dirname(
-                            os.path.abspath(__file__))), "mcp", "bridge.py"),
-                        "--port", str(port),
-                    ],
+                    "command": "python",
+                    "args": [bridge, "--port", str(port)],
                 }
             }
         }
@@ -8905,7 +8911,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         QMessageBox.information(
             self, "Подключение ИИ-агентов (MCP)",
             "Сервер запущен на 127.0.0.1:%d.\n\n"
-            "Агенты подключаются stdio-мостом mcp/bridge.py (порт выше).\n"
+            "Агенты подключаются stdio-мостом mcp/bridge.py (порт выше); "
+            "на машине с агентом нужен Python 3.9+.\n"
             "Секция для конфига агента (Claude Desktop — "
             "claude_desktop_config.json; DeepSeek/Cline — аналогично):\n\n%s"
             % (port, text))
