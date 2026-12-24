@@ -32,7 +32,11 @@ class Manual(QDialog):
         layout.addWidget(self.text)
         self.pages = []
         self.links = {}
-        for file in ("docs/manual.md", "README.md", "ENGINEERING.md"):
+        # Редакция справки по языку интерфейса: EN-мануал компактнее,
+        # но закрывает те же темы (якоря совпадают с русской версией).
+        from ui.i18n import english as _english
+        _manual = "docs/manual_en.md" if _english() else "docs/manual.md"
+        for file in (_manual, "README.md", "ENGINEERING.md"):
             path = ROOT / file
             if not path.exists():
                 continue
@@ -65,13 +69,25 @@ class Manual(QDialog):
         while not cursor.isNull():
             fmt = cursor.charFormat().toImageFormat()
             if fmt.isValid():
-                image = QImage(str(path.parent / fmt.name()))
+                # Картинка должна попадать в кэш документа под тем же
+                # URL, под которым документ её ищет: и под сырым именем
+                # из markdown, и под абсолютным file-URL (QTextDocument
+                # резолвит относительные пути через baseUrl). Иначе
+                # замена формата не работает и рисунок рисуется
+                # «быстрым» преобразованием — выглядело размытым.
+                _raw = fmt.name()
+                _img_path = path.parent / _raw
+                image = QImage(str(_img_path))
                 if not image.isNull():
                     target = 700
                     if image.width() > target:
-                        image = image.scaledToWidth(target, Qt.SmoothTransformation)
-                        doc.addResource(QTextDocument.ImageResource,
-                                        QUrl(fmt.name()), image)
+                        image = image.scaledToWidth(
+                            target, Qt.SmoothTransformation)
+                    doc.addResource(QTextDocument.ImageResource,
+                                    QUrl(_raw), image)
+                    doc.addResource(QTextDocument.ImageResource,
+                                    QUrl.fromLocalFile(str(_img_path)),
+                                    image)
                     fmt.setWidth(image.width())
                     fmt.setHeight(image.height())
                     cursor.setCharFormat(fmt)

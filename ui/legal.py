@@ -135,10 +135,134 @@ PRIVACY_POLICY = f"""\
 """
 
 
+# ---------------------------------------------------------------------------
+# English editions (shown when the interface language is English)
+# ---------------------------------------------------------------------------
+
+TERMS_OF_SERVICE_EN = """\
+TERMS OF USE
+
+Edition: 22 December 2026
+Owner: AeroOpt (owner and operator of the program)
+Jurisdiction: Republic of Mauritius (neutral)
+Contact: the support channel used to purchase the license key
+
+1. SUBJECT
+1.1. These terms govern the use of the AeroOpt program (the "Program")
+    intended for aerodynamic computation and parametric optimisation.
+1.2. The Program is distributed by license key. Issuing, activating and
+    revoking keys is defined by the license agreement.
+
+2. LICENSE
+2.1. The owner grants the user a non-exclusive, non-transferable
+    license to use the Program within the key validity period.
+2.2. Decompilation, reverse engineering, circumvention of license
+    restrictions and key sharing are prohibited.
+2.3. Hardware binding: one machine per key; moving to a new machine is
+    done through the key unbind procedure in the Program.
+
+3. LIMITATION OF LIABILITY
+3.1. The Program provides engineering estimates. Results are not a
+    certificate of airworthiness and do not replace certified analysis,
+    experiment or expert review.
+3.2. Aeroelastic and strength models are screening tools for early
+    design stages only.
+3.3. The Program is provided "as is". The owner is not liable for
+    decisions made on the basis of computed results.
+
+4. INTELLECTUAL PROPERTY
+4.1. All rights to the Program belong to the owner.
+4.2. Third-party components remain the property of their owners:
+    SU2 (LGPL), gmsh (GPL), PyQt5, VTK, NumPy, SciPy, Matplotlib.
+
+5. TERMINATION
+5.1. The license ends on key expiry or on breach of these terms.
+
+6. CHANGES
+6.1. The owner may amend these terms by publishing a new edition.
+    Continued use means acceptance.
+
+7. GOVERNING LAW
+7.1. These terms are governed by the law of the Republic of Mauritius.
+7.2. Disputes are settled by negotiation, or in arbitration or a court
+    at the owner's seat within the Republic of Mauritius.
+"""
+
+PRIVACY_POLICY_EN = """\
+PRIVACY POLICY
+
+Edition: 22 December 2026
+Operator: AeroOpt (owner and operator of the program)
+Contact: the support channel used to purchase the license key
+
+1. DATA PROCESSED
+1.1. The license key entered by the user.
+1.2. Hardware identifier (HWID) — a derived fingerprint of the machine
+    configuration that does not directly identify a person.
+1.3. Service data of license-server requests: address, time, response
+    code.
+1.4. The application log is stored locally on the user's machine.
+
+2. WHAT IS NOT COLLECTED
+2.1. The Program never sends computed models, geometry, meshes or
+    results to external servers.
+2.2. The Program does not read user documents, contacts or files.
+
+3. PURPOSES
+3.1. License validity checks.
+3.2. Limiting activations per key.
+3.3. Failure diagnostics on user request.
+
+4. LEGAL BASIS
+4.1. Performance of the license agreement (key and HWID servicing).
+4.2. Legitimate interest of the operator in preventing license abuse.
+
+5. RETENTION
+5.1. License records are kept while the key is valid and for 12 months
+    after expiry, then deleted.
+5.2. The local log stays on the user's machine and is deleted by the
+    user.
+
+6. THIRD PARTIES
+6.1. The license server runs on the Cloudflare Workers platform
+    (Cloudflare, Inc. infrastructure).
+6.2. No other transfers to third parties.
+
+7. DATA SUBJECT RIGHTS
+7.1. Access, correction and deletion — on request via the support
+    channel.
+7.2. Complaints — to the Mauritius Data Protection Commissioner under
+    the Data Protection Act 2017.
+
+8. SECURITY
+8.1. Transport encryption for license-server traffic.
+8.2. The local license store is encrypted with a derived key.
+
+9. CHANGES
+9.1. A new edition takes effect on the date in its header.
+"""
+
+
 DOCUMENTS = {
     "tos": ("Условия использования", TERMS_OF_SERVICE),
     "privacy": ("Политика конфиденциальности", PRIVACY_POLICY),
 }
+
+DOCUMENTS_EN = {
+    "tos": ("Terms of Use", TERMS_OF_SERVICE_EN),
+    "privacy": ("Privacy Policy", PRIVACY_POLICY_EN),
+}
+
+
+def _documents_for_language():
+    """Тексты и заголовки на языке интерфейса (по ui.i18n.english())."""
+    try:
+        from ui.i18n import english
+        if english():
+            return DOCUMENTS_EN
+    except Exception:
+        pass
+    return DOCUMENTS
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +297,7 @@ def show_legal_document(parent, kind="tos"):
     if kind not in DOCUMENTS:
         raise ValueError(f"Неизвестный документ: {kind!r}. "
                          f"Доступны: {', '.join(DOCUMENTS)}")
-    title, body = DOCUMENTS[kind]
+    title, body = _documents_for_language()[kind]
 
     from PyQt5.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
                                  QTextBrowser, QVBoxLayout)
@@ -226,14 +350,19 @@ def install_menu(main_window):
         menu.addAction("Руководство AeroOpt", lambda: Manual(main_window, "contents").show())
         menu.addSeparator()
 
+    from ui.i18n import tr as _tr, english as _english
+    _tos_title = "Terms of Use" if _english() else "Условия использования"
+    _priv_title = ("Privacy Policy" if _english()
+                   else "Политика конфиденциальности")
+
     def _tos():
         show_legal_document(main_window, "tos")
 
     def _privacy():
         show_legal_document(main_window, "privacy")
 
-    act_tos = menu.addAction("Условия использования")
+    act_tos = menu.addAction(_tr(_tos_title))
     act_tos.triggered.connect(_tos)
-    act_privacy = menu.addAction("Политика конфиденциальности")
+    act_privacy = menu.addAction(_tr(_priv_title))
     act_privacy.triggered.connect(_privacy)
     return menu

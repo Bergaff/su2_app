@@ -65,26 +65,33 @@ def workbook(path, rows, performance, headers):
         book.save(tmp)
 
 
-def document(path, text, figure=None):
+def document(path, text, figure=None, images=None):
+    """Word (*.docx) или PDF: текст расчёта + рисунки.
+
+    images — список (подпись, png_bytes); если не задан, но задан
+    figure (matplotlib), он сериализуется как единственный рисунок.
+    """
     """Word (*.docx) или PDF: текст расчёта + опционный график.
 
     figure=None — документ без рисунка (таблицы и разделы текстом).
     """
     from io import BytesIO
     from html import escape
-    image = BytesIO()
-    if figure is not None:
-        figure.savefig(image, format="png", dpi=150, bbox_inches="tight")
-        image.seek(0)
-    has_plot = figure is not None
+    if images is None and figure is not None:
+        buf = BytesIO()
+        figure.savefig(buf, format="png", dpi=150, bbox_inches="tight")
+        images = [("График результатов", buf.getvalue())]
+    images = [im for im in (images or []) if im[1]]
     with atomic(path) as tmp:
         if tmp.suffix.lower() == ".docx":
             from docx import Document
             from docx.shared import Inches, Pt
             doc = Document()
             doc.add_heading("AeroOpt · Результаты расчёта", 0)
-            if has_plot:
-                doc.add_picture(image, width=Inches(6))
+            for caption, data in images:
+                doc.add_picture(BytesIO(data), width=Inches(6))
+                if caption:
+                    doc.add_paragraph(caption)
             run = doc.add_paragraph().add_run(text)
             run.font.name = "Courier New"
             run.font.size = Pt(9)
@@ -96,12 +103,16 @@ def document(path, text, figure=None):
             pdf.setResolution(96)
             pdf.setPageSize(QPageSize(QPageSize.A4))
             doc = QTextDocument()
-            if has_plot:
-                doc.addResource(QTextDocument.ImageResource, QUrl("plot.png"),
-                                QImage.fromData(image.getvalue()))
-            doc.setHtml('<h1>AeroOpt · Результаты расчёта</h1>'
-                        + ('<img src="plot.png" width="600">' if has_plot else '')
-                        + '<pre style="font-size:10pt;white-space:pre-wrap">'+escape(text)+'</pre>')
+            parts = ['<h1>AeroOpt · Результаты расчёта</h1>']
+            for i, (caption, data) in enumerate(images):
+                name = "fig%d.png" % i
+                doc.addResource(QTextDocument.ImageResource, QUrl(name),
+                                QImage.fromData(data))
+                parts.append('<img src="%s" width="600"><p>%s</p>'
+                             % (name, escape(caption or "")))
+            parts.append('<pre style="font-size:10pt;white-space:pre-wrap">'
+                         + escape(text) + '</pre>')
+            doc.setHtml("".join(parts))
             doc.print_(pdf)
             del pdf
         if not tmp.stat().st_size:

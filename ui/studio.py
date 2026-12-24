@@ -415,10 +415,13 @@ def theme_styles(dark):
         QToolButton[stage="active"] {{background:#08776c;color:white}}
         QToolButton[stage="active"]:hover {{background:#09635a;color:white}}
         QToolButton[stage]:pressed {{background:#064f4a;color:white}}
-        QToolButton#buildMesh:enabled {{background:{selected};color:{accent}}}
-        QToolButton#buildMesh:enabled:hover, QToolButton#buildMesh:enabled:focus {{border-color:{accent}}}
+        QToolButton#buildMesh:enabled {{background:{selected};color:{accent};
+            border:1.8px solid {accent}; font-weight:800; padding:4px 12px; min-width:92px}}
+        QToolButton#buildMesh:enabled:hover, QToolButton#buildMesh:enabled:focus {{background:{accent};color:white}}
         QToolButton#buildMesh:enabled:pressed {{background:#064f4a;color:white}}
-        QPushButton#primary, QToolButton#run:enabled {{background:#08776c;color:white}}
+        QPushButton#primary, QToolButton#run:enabled {{background:#08776c;color:white;
+            border:1.8px solid #065f56; font-weight:800; padding:4px 12px; min-width:96px}}
+        QToolButton#run:enabled:hover {{background:#0a8f81}}
         QToolButton:disabled {{color:#8393a2}}
         QFrame#invitation {{background:{selected}}}
         {scroll_css}

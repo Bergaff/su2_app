@@ -982,12 +982,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         lay3.addLayout(btn_load_lay)
         lay3.addWidget(self.btn_add_official)
         simplify_layout = QHBoxLayout()
-        self.btn_simplify_simple = QPushButton("Упростить (грубо)")
-        self.btn_simplify_simple.clicked.connect(lambda: self.simplify_geometry(level="simple"))
-        self.btn_simplify_medium = QPushButton("Упростить (средне)")
-        self.btn_simplify_medium.clicked.connect(lambda: self.simplify_geometry(level="medium"))
-        simplify_layout.addWidget(self.btn_simplify_simple)
-        simplify_layout.addWidget(self.btn_simplify_medium)
+        self.btn_simplify = QPushButton("Упростить или уплотнить…")
+        self.btn_simplify.setToolTip(
+            "Выберите компонент в таблице и задайте ползунком целевое число "
+            "граней: влево — меньше полигонов (быстрее сетка), вправо — "
+            "плотнее поверхность. Официальные кейсы (ONERA M6 и пр.) идут "
+            "с крупными сетками — уменьшите их здесь перед построением.")
+        self.btn_simplify.clicked.connect(self.simplify_geometry_dialog)
+        simplify_layout.addWidget(self.btn_simplify)
         lay3.addLayout(simplify_layout)
         self.btn_union_bodies = QPushButton("Объединить пересекающиеся тела")
         self.btn_union_bodies.setToolTip(
@@ -1903,6 +1905,18 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             on_import=self.import_config_preset,
             on_apply=self.apply_imported_preset)
         self.settings_stack.addWidget(self.page_presets)
+
+        # Вертикаль всех страниц: группы прижаты вверх, пустота уходит
+        # вниз — поля и таблицы не растягиваются на всю высоту
+        # («необосновано длинные поля»: пресеты, оперение, ресурсы...).
+        for _i in range(self.settings_stack.count()):
+            _pg = self.settings_stack.widget(_i)
+            _ly = _pg.layout() if _pg is not None else None
+            if (_ly is not None and hasattr(_ly, "count") and _ly.count()
+                    and isinstance(_ly, QVBoxLayout)):
+                _it = _ly.itemAt(_ly.count() - 1)
+                if _it is None or _it.spacerItem() is None:
+                    _ly.addStretch(1)
         self._imported_preset = None
 
         self.tree.itemSelectionChanged.connect(self.on_tree_selection_changed)
@@ -2502,7 +2516,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if runner is not None and runner.isRunning():
             self.log_text.append(runner.change_cpu_limit(cores))
         else:
-            self.log_text.append(f"Для запуска выбрано CPU · {cores}")
+            if getattr(self, "_last_logged_cores", None) != cores:
+                self._last_logged_cores = cores
+                self.log_text.append(f"Для запуска выбрано CPU · {cores}")
         # Обновляем индикатор
         self._refresh_load_status_label()
 
@@ -4309,6 +4325,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 f"Готово: Официальная геометрия «{case.name}»: "
                 f"{len(pts)} точек, {len(tris)} треугольников, "
                 f"маркеры: {list(surf.get('markers') or {})}")
+        if len(tris) > 45000:
+            self.log_text.append(
+                "Совет: геометрия крупная (%d граней) — сетка будет "
+                "строиться заметно дольше. Выделите компонент в таблице "
+                "и нажмите «Упростить или уплотнить…», чтобы уменьшить "
+                "число полигонов ползунком." % len(tris))
         self.update_flow_arrow()
 
     # =============================================================
@@ -4499,6 +4521,114 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.update_bodies_table()
         self.plotter.render()
         self.invalidate_mesh("удалены компоненты")
+
+    def simplify_geometry_dialog(self):
+        """Ползунок целевого числа полигонов выбранного компонента.
+
+        Влево от текущего — прореживание (decimate), вправо —
+        уплотнение (subdivide). Живой пересчёт показывает, сколько
+        граней получится. Замечание пользователя: официальные геометрии
+        слишком крупные, а кнопки «грубо/средне» не дают выбора.
+        """
+        idx = self.bodies_table.currentRow()
+        if idx < 0 or idx >= len(self.bodies):
+            QMessageBox.warning(self, "Упрощение",
+                                "Выберите компонент в таблице выше.")
+            return
+        body = self.bodies[idx]
+        n0 = int(body["mesh"].n_cells)
+        from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout,
+                                     QLabel, QSlider, QVBoxLayout)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Полигонов в «%s»" % body.get("name", "компонент"))
+        dlg.setMinimumWidth(420)
+        lay = QVBoxLayout(dlg)
+        info = QLabel("Сейчас граней: %d" % n0)
+        lay.addWidget(info)
+        slider = QSlider(Qt.Horizontal)
+        # 20% … 400% от текущего числа граней (шаг 5%)
+        slider.setRange(20, 400)
+        slider.setValue(100)
+        lay.addWidget(slider)
+        est = QLabel()
+        lay.addWidget(est)
+
+        def _update():
+            frac = slider.value() / 100.0
+            est.setText("Целевое число граней: ≈ %d (%d%% от текущего)"
+                        % (max(int(n0 * frac), 8), slider.value()))
+        slider.valueChanged.connect(_update)
+        _update()
+        lay.addWidget(QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel))
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        self._simplify_to(body, max(int(n0 * slider.value() / 100.0), 8))
+
+    def _simplify_to(self, body, target):
+        """Приводит поверхность компонента к ~target граням.
+
+        Меньше — pyvista.decimate (сохраняет топологию), больше —
+        trimesh.remesh.subdivide_to_size (дробит рёбра длиннее порога).
+        После операции проверяется замкнутость; незакрытые рёбра
+        печатаются в лог, чтобы пользователь знал о риске.
+        """
+        mesh = body["mesh"]
+        n0 = int(mesh.n_cells)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if target < n0:
+                reduction = max(0.0, min(0.99, 1.0 - target / float(n0)))
+                simplified = mesh.decimate(target_reduction=reduction,
+                                           preserve_topology=True)
+                if simplified.n_cells > 10:
+                    simplified = simplified.smooth(n_iter=3,
+                                                   relaxation_factor=0.05)
+            else:
+                import trimesh
+                faces = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
+                tm = trimesh.Trimesh(
+                    vertices=np.asarray(mesh.points, dtype=float),
+                    faces=np.asarray(faces, dtype=np.int64),
+                    process=False)
+                factor = target / float(max(n0, 1))
+                edges = tm.edges_unique_length
+                max_edge = float(np.median(edges)) / max(np.sqrt(factor), 1e-3)
+                v, f = trimesh.remesh.subdivide_to_size(
+                    tm.vertices, tm.faces, max_edge=max_edge, max_iter=12)
+                simplified = pv.PolyData(np.asarray(v, dtype=float),
+                                         np.hstack([np.full((len(f), 1), 3),
+                                                    np.asarray(f, np.int64)]))
+            simplified.clean(tolerance=1e-7)
+            self.log_text.append(
+                "Готово: «%s»: %d → %d граней" % (body.get("name", ""), n0,
+                                                  simplified.n_cells))
+            _open = getattr(simplified, "n_open_edges", 0)
+            if _open:
+                self.log_text.append(
+                    "Внимание: после операции %d незакрытых рёбер — "
+                    "проверьте перед объединением тел." % _open)
+            if body.get("actor"):
+                self.plotter.remove_actor(body["actor"])
+            body["mesh"] = simplified
+            body["path"] = os.path.join(
+                WORK_DIR_BASE, "_body_%s_%s_remesh.stl"
+                % (body.get("id", "x"), body.get("role", "body")))
+            os.makedirs(WORK_DIR_BASE, exist_ok=True)
+            simplified.save(body["path"])
+            body.pop("pose", None)
+            body["actor"] = self.plotter.add_mesh(
+                simplified, color=body.get("color", "white"), opacity=0.6,
+                show_edges=self.model_edges)
+            if body.get("scene_hidden"):
+                body["actor"].SetVisibility(False)
+            self.plotter.render()
+            materials.refresh(self)
+            self.invalidate_mesh("геометрия упрощена")
+        except Exception as e:
+            self.log_text.append("Внимание: упрощение не удалось: %s" % e)
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def simplify_geometry(self, level="medium"):
         idx = self.bodies_table.currentRow()
@@ -7269,7 +7399,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         param_combo = QComboBox()
         param_combo.addItems([
             "span", "chord_root", "chord_tip", "sweep",
-            "aspect_ratio", "taper_ratio", "area",
+            "aspect_ratio", "taper_ratio", "area", "mass",
             "cl", "cd", "cm", "k", "mach", "reynolds",
         ])
         param_combo.setEditable(True)
@@ -7278,6 +7408,42 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             op_combo.addItem(op.value, op)
         val_edit = QLineEdit("10.0")
         val_edit.setToolTip("Для BETWEEN: '5.0, 15.0'")
+        # Единицы значения — как в COMSOL: набор определяется
+        # размерностью параметра, в проект сохраняется базовая единица
+        # (м, °, м², кг) — расчётные проверки этого не замечают.
+        _PARAM_UNITS = {
+            "span": (["м", "мм", "см", "дюйм"], [1.0, 0.001, 0.01, 0.0254]),
+            "chord_root": (["м", "мм", "см", "дюйм"], [1.0, 0.001, 0.01, 0.0254]),
+            "chord_tip": (["м", "мм", "см", "дюйм"], [1.0, 0.001, 0.01, 0.0254]),
+            "sweep": (["°", "рад"], [1.0, 57.29577951308232]),
+            "twist": (["°", "рад"], [1.0, 57.29577951308232]),
+            "area": (["м²", "см²", "мм²"], [1.0, 1e-4, 1e-6]),
+            "mass": (["кг", "т", "г"], [1.0, 1000.0, 0.001]),
+            "mach": (["—"], [1.0]),
+            "aspect_ratio": (["—"], [1.0]),
+            "taper_ratio": (["—"], [1.0]),
+            "cl": (["—"], [1.0]),
+            "cd": (["—"], [1.0]),
+            "cm": (["—"], [1.0]),
+            "k": (["—"], [1.0]),
+            "reynolds": (["—"], [1.0]),
+        }
+        unit_combo = QComboBox()
+        unit_combo.addItems(_PARAM_UNITS.get("span", (["—"], [1.0]))[0])
+        unit_combo.setVisible(False)
+        _unit_row = form.rowCount()
+        form.addRow("Единицы:", unit_combo)
+
+        def _sync_units():
+            items, _f = _PARAM_UNITS.get(
+                param_combo.currentText().strip(), (["—"], [1.0]))
+            unit_combo.blockSignals(True)
+            unit_combo.clear()
+            unit_combo.addItems(items)
+            unit_combo.setVisible(len(items) > 1 or items != ["—"])
+            unit_combo.blockSignals(False)
+        param_combo.currentTextChanged.connect(_sync_units)
+        _sync_units()
         sev_combo = QComboBox()
         for s in RuleSeverity:
             sev_combo.addItem(s.value, s)
@@ -7306,6 +7472,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 value = parts
             else:
                 value = float(val_str)
+            # Перевод значения в базовую единицу параметра: в правиле
+            # хранятся м / ° / м² / кг — выбранные единицы на хранение
+            # не влияют (проверки правил работают в базовых).
+            _items, _factors = _PARAM_UNITS.get(
+                param_combo.currentText().strip(), (["—"], [1.0]))
+            _factor = _factors[min(unit_combo.currentIndex(), len(_factors) - 1)] \
+                if _factors else 1.0
+            value = value * _factor
+            if isinstance(value, list):
+                value = [x * _factor for x in value]
             rule = Rule(name=name_edit.text(), parameter=param_combo.currentText(),
                         operator=op, value=value, severity=sev_combo.currentData(),
                         weight=weight_spin.value(), description=desc_edit.text())
@@ -7384,6 +7560,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             'taper_ratio': ct / max(cr, 1e-6),
             'area': 0.5 * (cr + ct) * span,
         }
+        try:
+            params['mass'] = float(sum(
+                (b.get('mass') or 0.0) for b in (self.bodies or [])))
+        except Exception:
+            params['mass'] = 0.0
         if self.all_results:
             last = self.all_results[-1]
             if not last.get('error', True):
@@ -8350,6 +8531,102 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         except Exception as e:
             self.sp_w["out"].append(f"\nВнимание: Не удалось сохранить: {e}")
 
+    _REPORT_FIGURES = [
+        ("polar", "График результатов (поляра / V-n)"),
+        ("live", "Ход расчёта SU2 (невязки, Cl, Cd)"),
+        ("scene", "Снимок окна модели / карты поля"),
+        ("cp", "Карта давления Cp (последний расчёт)"),
+        ("vel", "Карта скорости (последний расчёт)"),
+    ]
+
+    def _collect_report_figures(self, keys):
+        """Рисунки для отчёта: [(подпись, png_bytes)].
+
+        Недоступные (нет расчёта/файла) молча пропускаются с записью
+        в журнал — отчёт собирается из того, что реально есть.
+        """
+        out = []
+        for key in keys:
+            try:
+                if key == "polar":
+                    fig = getattr(self, "plot_canvas", None)
+                    if fig is None:
+                        continue
+                    buf = io.BytesIO()
+                    fig.figure.savefig(buf, format="png", dpi=160,
+                                       bbox_inches="tight", facecolor="white")
+                    out.append(("Поляра / V-n", buf.getvalue()))
+                elif key == "live":
+                    lp = getattr(self, "live_plot", None)
+                    if lp is None:
+                        continue
+                    buf = io.BytesIO()
+                    lp.figure.savefig(buf, format="png", dpi=160,
+                                      bbox_inches="tight", facecolor="white")
+                    out.append(("Ход расчёта SU2", buf.getvalue()))
+                elif key == "scene":
+                    plotter = getattr(self, "plotter", None)
+                    if plotter is None:
+                        continue
+                    img = plotter.screenshot(return_img=True)
+                    png = self._ndarray_to_png(img)
+                    if png:
+                        out.append(("Вид модели / карты поля", png))
+                elif key in ("cp", "vel"):
+                    case = getattr(self, "latest_case_dir", None)
+                    if not case:
+                        continue
+                    vtu = os.path.join(case, "surface_flow.vtu")
+                    if not os.path.isfile(vtu):
+                        vtu = os.path.join(case, "flow.vtu")
+                    if not os.path.isfile(vtu):
+                        continue
+                    scalars = ("Pressure_Coefficient" if key == "cp"
+                               else "Velocity")
+                    png = self._render_scalar_png(vtu, scalars)
+                    if png:
+                        out.append(("Карта давления Cp" if key == "cp"
+                                    else "Карта скорости", png))
+            except Exception as e:
+                self.log_text.append(
+                    "Внимание: рисунок «%s» пропущен: %s"
+                    % (dict(self._REPORT_FIGURES).get(key, key), e))
+        return out
+
+    def _ndarray_to_png(self, img):
+        """RGB(A)-массив → PNG-байты (через QImage/QBuffer)."""
+        import numpy as _np
+        from PyQt5.QtCore import QBuffer
+        from PyQt5.QtGui import QImage
+        arr = _np.ascontiguousarray(img)
+        h, w = arr.shape[:2]
+        fmt = (QImage.Format_RGBA8888 if arr.shape[2] == 4
+               else QImage.Format_RGB888)
+        qimg = QImage(arr.data, w, h, arr.shape[2] * w, fmt)
+        buf = QBuffer()
+        buf.open(QBuffer.ReadWrite)
+        qimg.save(buf, "PNG")
+        return bytes(buf.data())
+
+    def _render_scalar_png(self, vtu_path, scalars):
+        """Офскрин-снимок поля на поверхности последнего расчёта."""
+        mesh = pv.read(vtu_path)
+        names = list(mesh.point_data.keys()) + list(mesh.cell_data.keys())
+        if scalars not in names:
+            alt = next((n for n in names if scalars.lower() in n.lower()), None)
+            if alt is None:
+                return None
+            scalars = alt
+        p = pv.Plotter(off_screen=True, window_size=(1200, 900))
+        try:
+            p.add_mesh(mesh, scalars=scalars, cmap="jet",
+                       show_scalar_bar=True, smooth_shading=True)
+            p.add_text(scalars, font_size=10, color="black")
+            img = p.screenshot(return_img=True)
+        finally:
+            p.close()
+        return self._ndarray_to_png(img)
+
     def _ask_report_options(self):
         """Диалог экспорта отчёта: формат, разделы, рисунок.
 
@@ -8386,9 +8663,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 sect_checks.append((cb, attr))
             lay.addWidget(gb)
 
-        fig_cb = QCheckBox("Добавить текущий график результатов (поляра / V-n)")
-        fig_cb.setChecked(True)
-        lay.addWidget(fig_cb)
+        gb_fig = QGroupBox("Рисунки в отчёт (недоступные будут пропущены)")
+        vfig = QVBoxLayout(gb_fig)
+        fig_checks = []
+        for key, title in self._REPORT_FIGURES:
+            cb = QCheckBox(title)
+            vfig.addWidget(cb)
+            fig_checks.append((cb, key))
+        fig_checks[0][0].setChecked(True)
+        lay.addWidget(gb_fig)
         lay.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dlg.accept)
@@ -8398,7 +8681,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return None
         ext = {0: ".html", 1: ".txt", 2: ".docx", 3: ".pdf"}[fmt.currentIndex()]
         sections = [attr for cb, attr in sect_checks if cb.isChecked()]
-        return ext, sections, fig_cb.isChecked()
+        figures = [key for cb, key in fig_checks if cb.isChecked()]
+        return ext, sections, figures
 
     def export_analysis_report(self):
         """Отчёт: HTML / TXT / Word / PDF + выбор разделов и рисунка."""
@@ -8460,22 +8744,22 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     result = getattr(self, attr, None)
                     if result:
                         sections.append(module.format_report(result))
+            _imgs = self._collect_report_figures(with_figure or [])
             if ext.lower() in (".docx", ".pdf"):
                 text = make_report(rows, sections=sections, **kw)
-                figure = self.plot_canvas.figure if with_figure else None
-                document(path, text, figure)
+                document(path, text, images=_imgs)
             else:
                 render = make_report if ext.lower() == ".txt" else render_html
                 text = render(rows, sections=sections, **kw)
-                if with_figure and ext.lower().startswith(".htm"):
+                if _imgs and ext.lower().startswith(".htm"):
                     import base64 as _b64
-                    from io import BytesIO as _BytesIO
-                    _buf = _BytesIO()
-                    self.plot_canvas.figure.savefig(_buf, format="png", dpi=150,
-                                                    bbox_inches="tight")
-                    _b64s = _b64.b64encode(_buf.getvalue()).decode("ascii")
-                    text += ('<p><img alt="график" style="max-width:100%" '
-                             'src="data:image/png;base64,' + _b64s + '"></p>')
+                    for _cap, _png in _imgs:
+                        _b64s = _b64.b64encode(_png).decode("ascii")
+                        text += ('<p><img alt="%s" style="max-width:100%%" '
+                                 'src="data:image/png;base64,%s"><br>%s</p>'
+                                 % (_cap, _b64s, _cap))
+                elif ext.lower() == ".txt" and _imgs:
+                    text += "\n\n(Рисунков в TXT нет — выберите HTML/Word/PDF.)"
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
                 export_csv(csv_path, rows)
@@ -8676,10 +8960,18 @@ def main():
     # Иконка окна: из папки сборки (frozen) или из корня проекта.
     try:
         from PyQt5.QtGui import QIcon as _QIcon
-        _root = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
+        _exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else None
+        _root = (_exe_dir if _exe_dir
                  else os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
-        for _p in (os.path.join(_root, "assets", "aeroopt.ico"),
-                   os.path.join(_root, "assets", "aeroopt_icon.png")):
+        _roots = [_root]
+        if _exe_dir:
+            # onedir-сборка PyInstaller 6: данные лежат в _internal.
+            _roots.append(os.path.join(_exe_dir, "_internal"))
+        _icon_paths = []
+        for _r in _roots:
+            _icon_paths += [os.path.join(_r, "assets", "aeroopt.ico"),
+                            os.path.join(_r, "assets", "aeroopt_icon.png")]
+        for _p in _icon_paths:
             if os.path.exists(_p):
                 _ic = _QIcon(_p)
                 if not _ic.isNull():

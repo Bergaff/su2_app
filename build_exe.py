@@ -284,6 +284,10 @@ def build():
         f"--paths={project_root}",
         # Иконка AeroOpt.exe и окна приложения.
         *(["--icon=" + icon] if os.path.exists(icon) else []),
+        # Каталог иконок в сборку: окно загружает QIcon в рантайме
+        # (в onedir-сборке PyInstaller кладёт данные в _internal).
+        *(["--add-data=" + os.path.join(project_root, "assets") + os.pathsep + "assets"]
+          if os.path.isdir(os.path.join(project_root, "assets")) else []),
         # Only the public verification key is bundled.
         *([f"--add-data={public_key}{os.pathsep}license_client"] if public_key else []),
         "--hidden-import=license_client",
