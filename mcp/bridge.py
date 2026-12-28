@@ -53,10 +53,16 @@ def main(argv=None):
         if not line:
             continue
         try:
+            request = json.loads(line)
             server.sendall((line + "\n").encode("utf-8"))
-            # читаем ОДИН ответ (или ничего — сервер молчит на уведомления).
+            # MCP notifications (нет id) не получают ответа. Иначе мост
+            # зависал после notifications/initialized и блокировал tools/list.
+            if isinstance(request, dict) and "id" not in request:
+                continue
             reply = sock_file.readline()
-        except OSError as exc:
+            if not reply:
+                raise OSError("AeroOpt закрыл соединение")
+        except (OSError, ValueError) as exc:
             sys.stdout.write(json.dumps({
                 "jsonrpc": "2.0", "id": None,
                 "error": {"code": -32000,

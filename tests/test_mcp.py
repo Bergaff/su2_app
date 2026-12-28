@@ -122,6 +122,9 @@ def rpc(payload):
 try:
     r = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     check("мост: initialize", r["result"]["serverInfo"]["name"] == "aeroopt", r)
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0",
+                                 "method": "notifications/initialized"}) + "\n")
+    proc.stdin.flush()
     r = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
              "params": {"name": "get_status"}})
     check("мост: tools/call доехал до сервера",
