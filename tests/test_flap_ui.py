@@ -80,6 +80,31 @@ class FlapUI(unittest.TestCase):
             self.assertEqual(w.mcp_handlers()['list_results']({})['rows'][0]['speed'],
                              250/3.6)
             self.assertEqual(len(w._project_data()['measurements']), 1)
+            mcp_menu = next(a.menu() for a in w.menuBar().actions()
+                            if a.text() == 'ИИ (MCP)')
+            labels = [a.text() for a in mcp_menu.actions()]
+            self.assertEqual(labels.count('Подключить ИИ-агента…'), 1)
+            self.assertFalse(any('Запустить сервер' in label for label in labels))
+            with patch.object(w, 'mcp_start_server') as start, \
+                 patch.object(w, 'mcp_show_agent_config') as configure:
+                next(a for a in mcp_menu.actions()
+                     if a.text() == 'Подключить ИИ-агента…').trigger()
+                start.assert_called_once_with()
+                configure.assert_called_once_with()
+            installer = Path(d)/'client.exe'
+            installer.write_bytes(b'fake')
+            with patch.object(mw.sys, 'platform', 'win32'), \
+                 patch.object(mw.QFileDialog, 'getOpenFileName',
+                              return_value=(str(installer), 'exe')), \
+                 patch.object(mw.QMessageBox, 'question',
+                              return_value=mw.QMessageBox.No) as question, \
+                 patch.object(mw.os, 'startfile', create=True) as launch:
+                w.mcp_launch_user_installer()
+                question.assert_called_once()
+                launch.assert_not_called()
+                question.return_value = mw.QMessageBox.Yes
+                w.mcp_launch_user_installer()
+                launch.assert_called_once_with(str(installer))
             w.project_saved = True
 
     def test_each_state_has_own_mesh_and_speed_config(self):

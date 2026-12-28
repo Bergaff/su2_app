@@ -422,6 +422,7 @@ class _McpInvoker(QObject):
     из которого его забирает TCP-тред.
     """
     trigger = pyqtSignal(object, object)
+    log_message = pyqtSignal(str)
 
     def __init__(self, window):
         super().__init__(window)
@@ -455,6 +456,8 @@ class McpTcpServer(threading.Thread):
         self._stopping = False
         self._clients = set()
         self._clients_lock = threading.Lock()
+        self._ready = threading.Event()
+        self._start_error = None
         self.port = self._port
 
     def run(self):
@@ -463,13 +466,15 @@ class McpTcpServer(threading.Thread):
         try:
             self._sock.bind((self._host, self._port))
         except OSError as exc:
-            self._log("MCP: не удалось занять порт %d (%s). Запустите на "
-                      "другом порту." % (self._port, exc))
+            self._start_error = "Не удалось занять порт %d: %s" % (self._port, exc)
+            self._ready.set()
+            self._log("MCP: " + self._start_error)
             self._sock.close()
             return
         self._sock.listen(16)
         self._sock.settimeout(0.5)
         self.port = self._sock.getsockname()[1]
+        self._ready.set()
         self._log("MCP: сервер на %s:%d — инструменты: %d"
                   % (self._host, self.port, len(_mcp_tools_list())))
         try:
@@ -1844,23 +1849,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # === MCP: меню управления внешними ИИ-агентами ==============
         try:
             _mcp_menu = self.menuBar().addMenu("ИИ (MCP)")
-            _act_start = _mcp_menu.addAction("Запустить сервер (порт 8765)")
-            def _mcp_start():
-                try:
-                    _port = self.mcp_start_server()
-                except Exception as e:
-                    QMessageBox.warning(self, "MCP",
-                                        "Сервер не запустился: %s" % e)
-                    return
-                self.log_text.append(
-                    "Готово: MCP-сервер для ИИ-агентов: 127.0.0.1:%d"
-                    % _port)
-                self.mcp_show_agent_config()
-            _act_start.triggered.connect(_mcp_start)
-            _act_stop = _mcp_menu.addAction("Остановить сервер")
-            _act_stop.triggered.connect(self.mcp_stop_server)
-            _act_cfg = _mcp_menu.addAction("Как подключить агента…")
-            _act_cfg.triggered.connect(self.mcp_show_agent_config)
+            _mcp_menu.addAction("Подключить ИИ-агента…", self.mcp_connect_agent)
+            _mcp_menu.addAction("Остановить подключение", self.mcp_stop_server)
             _mcp_menu.addAction("Загрузить измерения CSV…",
                                 lambda: self._mcp_load_measurements_csv({}))
         except Exception as _e:
@@ -9598,6 +9588,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 "generations_done": getattr(self, "_doe_gen_index", 0),
                 "generations_total": getattr(self, "_doe_gen_total", 0)}
 
+    def mcp_connect_agent(self):
+        """Одна точка входа для всех MCP-клиентов; сервер не дублируем."""
+        try:
+            self.mcp_start_server()
+        except Exception as exc:
+            QMessageBox.warning(self, "Подключение ИИ-агента", str(exc))
+            return
+        self.mcp_show_agent_config()
+
     def mcp_start_server(self, port=8765):
         """Запуск TCP-сервера MCP (127.0.0.1) для внешних ИИ-агентов."""
         if getattr(self, "_mcp_tcp", None) is not None \
@@ -9606,10 +9605,19 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._mcp_invoker = _McpInvoker(self)
         # слот исполняется в главном потоке окна (queued connection)
         self._mcp_invoker.trigger.connect(self._mcp_execute)
+        self._mcp_invoker.log_message.connect(self.log_text.append)
         self._mcp_tcp = McpTcpServer(
             self._mcp_invoker, "127.0.0.1", int(port),
-            log=lambda s: self.log_text.append(s))
+            log=self._mcp_invoker.log_message.emit)
         self._mcp_tcp.start()
+        if not self._mcp_tcp._ready.wait(2):
+            self._mcp_tcp.stop()
+            self._mcp_tcp = None
+            raise RuntimeError("MCP-сервер не подтвердил запуск")
+        if self._mcp_tcp._start_error:
+            reason = self._mcp_tcp._start_error
+            self._mcp_tcp = None
+            raise OSError(reason)
         return self._mcp_tcp.port
 
     def mcp_stop_server(self):
@@ -9632,11 +9640,45 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         except Exception as e:
             result_queue.put({"error": "%s: %s" % (type(e).__name__, e)})
 
+    def mcp_launch_user_installer(self):
+        """Запустить только явно выбранный пользователем Windows-установщик.
+
+        Произвольный MCP-клиент нельзя определить или скачать по имени
+        «агент»: пользователь сам выбирает продукт и официальный источник.
+        """
+        if sys.platform != "win32":
+            QMessageBox.information(self, "Установка",
+                "Автозапуск установщика доступен в Windows-сборке. "
+                "Установите выбранный MCP-совместимый клиент отдельно.")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выберите скачанный с официального сайта установщик",
+            "", "Установщик Windows (*.exe *.msi)")
+        if not path:
+            return
+        if not os.path.isfile(path) or not path.lower().endswith((".exe", ".msi")):
+            QMessageBox.warning(self, "Установка", "Выберите файл .exe или .msi")
+            return
+        if QMessageBox.question(
+                self, "Запустить установщик?",
+                "Запустить выбранный файл?\n\n%s\n\n"
+                "AeroOpt не проверяет издателя и не скачивает программы. "
+                "Продолжайте только если получили файл с официального "
+                "сайта выбранного MCP-клиента (либо Python, если он нужен)."
+                % path,
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            os.startfile(path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Установка", str(exc))
+
     def mcp_show_agent_config(self):
         """Пошаговая инструкция + готовый конфиг для ИИ-агентов.
 
-        Кнопки: сохранить конфиг в файл (его можно «импортировать» в
-        агенте), скопировать в буфер, открыть папку моста.
+        Общий сервер + один мост для любого stdio MCP-клиента. Установка
+        выбранного клиентского приложения — только с согласия пользователя.
         """
         tcp = getattr(self, "_mcp_tcp", None)
         port = int(tcp.port if tcp else 8765)
@@ -9663,14 +9705,18 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         dlg.setMinimumSize(640, 480)
         lay = QVBoxLayout(dlg)
         steps = QLabel(
-            "Адрес только на этом ПК: 127.0.0.1:%d · инструментов %d.\n"
-            "%s\n\n"
-            "1. Запустите сервер в меню «ИИ (MCP)» и нажмите «Проверить связь».\n"
-            "2. Скопируйте JSON ниже в настройки MCP-клиента или сохраните "
-            "конфиг в файл для импорта. Не все клиенты умеют импортировать "
-            "целый файл: иногда нужна вставка секции mcpServers.\n"
+            "Один MCP-сервер AeroOpt для всех совместимых агентов: "
+            "127.0.0.1:%d · инструментов %d.\n%s\n\n"
+            "1. Если MCP-клиент уже установлен, скопируйте JSON ниже "
+            "в его настройки либо сохраните файл. Формат импорта зависит "
+            "от клиента; иногда нужна только секция mcpServers.\n"
+            "2. Если клиента нет, выберите любой клиент с поддержкой "
+            "локальных stdio MCP-серверов. Можно запустить скачанный "
+            "вами официальный установщик кнопкой ниже — AeroOpt "
+            "ничего не скачивает без вашего выбора.\n"
             "3. Перезапустите клиент и спросите: «Какие инструменты AeroOpt доступны?»\n"
-            "Тест связи проверяет только локальный сервер, не настройки конкретного клиента."
+            "Проверка связи подтверждает только локальный сервер, "
+            "но не импорт настроек клиентом."
             % (port, len(TOOL_REGISTRY), install_note))
         steps.setWordWrap(True)
         lay.addWidget(steps)
@@ -9686,13 +9732,18 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_save = QPushButton("Сохранить конфиг в файл…")
         btn_copy = QPushButton("Копировать")
         btn_open = QPushButton("Открыть папку моста")
+        btn_install = QPushButton("Запустить выбранный установщик…")
         btn_check = QPushButton("Проверить связь")
         btn_row.addWidget(btn_save)
         btn_row.addWidget(btn_copy)
         btn_row.addWidget(btn_open)
-        btn_row.addWidget(btn_check)
         btn_row.addStretch(1)
         lay.addLayout(btn_row)
+        setup_row = QHBoxLayout()
+        setup_row.addWidget(btn_install)
+        setup_row.addWidget(btn_check)
+        setup_row.addStretch(1)
+        lay.addLayout(setup_row)
 
         close_btns = QDialogButtonBox(QDialogButtonBox.Close)
         close_btns.rejected.connect(dlg.reject)
@@ -9733,7 +9784,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_save.clicked.connect(_save)
         btn_copy.clicked.connect(_copy)
         btn_open.clicked.connect(_open_folder)
+        btn_install.clicked.connect(lambda _checked=False: self.mcp_launch_user_installer())
         btn_check.clicked.connect(_check)
+        QTimer.singleShot(0, _check)
         dlg.exec_()
 
     def mcp_handlers(self):
