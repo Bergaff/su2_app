@@ -127,6 +127,22 @@ TOOL_REGISTRY = {
         "description": "Состояние тел, замкнутость оболочек и проектный зазор механизации; проверка CFD-сетки отдельно.",
         "schema": {"type": "object", "properties": {}},
     },
+    "load_measurements_csv": {
+        "description": "Открыть диалог выбора CSV на компьютере с AeroOpt (пользователь сам выбирает файл). Столбцы: aoa, speed_kmh или speed_m_s, cl/cd/cm; опционально altitude_m, flap_angle, uncertainty_cl/cd/cm, geometry_ref, source. Результат проекта хранится отдельно от экспериментальных точек.",
+        "schema": {"type": "object", "properties": {}},
+    },
+    "get_measurements": {
+        "description": "Прочитать загруженные пользователем измерения и их источник для анализа агентом.",
+        "schema": {"type": "object", "properties": {}},
+    },
+    "compare_measurements": {
+        "description": "Сопоставить опытные точки и расчёт по AoA/скорости/высоте/углу закрылка без интерполяции. measurements — список объектов или csv_text — текст CSV; при отсутствии используются загруженные в проект измерения. Даёт дельты, RMSE, неопределённость и флаги качества; не сертификация CFD.",
+        "schema": {"type": "object", "properties": {
+            "measurements": {"type": "array", "items": {"type": "object"}},
+            "csv_text": {"type": "string"},
+            "aoa_tolerance": {"type": "number"},
+            "speed_tolerance": {"type": "number"}}},
+    },
     "get_doe_status": {
         "description": "Статус перебора/оптимизации и строки результатов.",
         "schema": {"type": "object", "properties": {}},

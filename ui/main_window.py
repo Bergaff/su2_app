@@ -717,6 +717,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self._model_unit_factor = 1.0
         self.next_body_id = 0
         self.all_results = []
+        self._measurement_rows = []
         self.worker = None
         self.sweep_worker = None
         self.opt_worker = None
@@ -3592,6 +3593,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 "dist": self.st_w["dist"].currentText(),
             } if getattr(self, "st_w", None) else {},
             "report_params": self._report_params(),
+            "measurements": self._measurement_rows,
             "results": self.all_results,
             "run_history": self.run_history,
             "selected_mode": self.mode_box.currentIndex(),
@@ -3779,6 +3781,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     item = QTableWidgetItem(f"{float(val):.3f}")
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     self.doe_table.setItem(row, col, item)
+        from postprocessing.measurement_compare import compare_measurements
+        try:
+            rows = data.get("measurements", [])
+            if rows:
+                compare_measurements(rows, [])
+            self._measurement_rows = rows
+        except (ValueError, TypeError):
+            self._measurement_rows = []
+            self.log_text.append("Внимание: измерения проекта не прошли проверку.")
         # Полётные условия
         fc_data = data.get("flight")
         if fc_data:
@@ -9196,10 +9207,66 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 "app_version": "4.x", "mcp": "1.0"}
 
     def _mcp_list_results(self, args):
-        rows = self._results_rows()
-        out = [{k: r.get(k) for k in
-                ("aoa", "cl", "cd", "cm", "k", "converged")} for r in rows]
+        # _results_rows() содержит только коэффициенты и теряет режим,
+        # высоту и флаг ручного редактирования. Не подставлять ТЕКУЩУЮ
+        # скорость в старые прогоны — так агент сопоставит чужие режимы.
+        source = self._active_rows() if self.all_results else self._results_rows()
+        out = []
+        for r in source:
+            if r.get("error"):
+                continue
+            row = {k: r.get(k) for k in
+                   ("aoa", "cl", "cd", "cm", "converged", "speed",
+                    "altitude", "flap_angle", "geometry_ref", "edited",
+                    "mach", "mesh_quality", "solver")}
+            try:
+                cd = float(row["cd"])
+                row["k"] = float(row["cl"])/cd if cd > 0 else None
+            except (ValueError, TypeError):
+                row["k"] = None
+            out.append(row)
         return {"count": len(out), "rows": out}
+
+    def _mcp_load_measurements_csv(self, args):
+        from postprocessing.measurement_compare import (
+            parse_measurements_csv, compare_measurements)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать экспериментальные измерения", "", "CSV (*.csv)")
+        if not path:
+            return {"loaded": False, "reason": "Выбор отменён пользователем"}
+        try:
+            from pathlib import Path
+            text = Path(path).read_text(encoding="utf-8-sig")
+            rows = parse_measurements_csv(text)
+            # Проверяем числа и обязательные условия ДО замены старых точек.
+            compare_measurements(rows, [])
+        except (OSError, UnicodeError, ValueError) as exc:
+            return {"loaded": False, "error": str(exc)}
+        self._measurement_rows = rows
+        self.project_saved = False
+        self.log_text.append(f"Измерения загружены: {len(rows)} точек ({path})")
+        return {"loaded": True, "count": len(rows),
+                "hint": "Вызовите compare_measurements; расчёты без скорости не сопоставляются."}
+
+    def _mcp_get_measurements(self, args):
+        rows = getattr(self, "_measurement_rows", [])
+        return {"count": len(rows), "measurements": rows}
+
+    def _mcp_compare_measurements(self, args):
+        from postprocessing.measurement_compare import (
+            compare_measurements, parse_measurements_csv)
+        try:
+            if "measurements" in args and "csv_text" in args:
+                raise ValueError("Укажите measurements ИЛИ csv_text")
+            measured = (args["measurements"] if "measurements" in args else
+                        parse_measurements_csv(args["csv_text"]) if "csv_text" in args else
+                        getattr(self, "_measurement_rows", []))
+            return compare_measurements(
+                measured, self._mcp_list_results({})["rows"],
+                aoa_tolerance=args.get("aoa_tolerance", .1),
+                speed_tolerance=args.get("speed_tolerance", .5))
+        except (ValueError, TypeError) as exc:
+            return {"error": str(exc)}
 
     def _mcp_get_log_tail(self, args):
         try:
@@ -9634,6 +9701,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "set_optimization_points": self._mcp_set_optimization_points,
             "get_optimization_points": self._mcp_get_optimization_points,
             "get_geometry_report": self._mcp_get_geometry_report,
+            "load_measurements_csv": self._mcp_load_measurements_csv,
+            "get_measurements": self._mcp_get_measurements,
+            "compare_measurements": self._mcp_compare_measurements,
             "get_doe_status": self._mcp_get_doe_status,
         }
 
