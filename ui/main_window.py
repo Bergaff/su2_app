@@ -1045,9 +1045,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         pg_lay.addWidget(btn_load_preset_rules)
         rules_lay.addWidget(preset_group)
         # Единицы значений правил (как в COMSOL): отдельные селекторы
-        # для длины, углов и массы + «Применить».
-        units_group = QGroupBox("Единицы значений правил")
-        uf = QFormLayout(units_group)
+        # для длины, углов и массы + «Применить». Не QGroupBox: группа
+        # без гидов ломает контракт контекстной справки (guideInfo).
+        units_group = QWidget()
+        _ug = QVBoxLayout(units_group)
+        _ug.setContentsMargins(0, 0, 0, 0)
+        _ug.addWidget(QLabel("Единицы значений правил"))
+        uf = QFormLayout()
+        _ug.addLayout(uf)
         combo_len = QComboBox()
         combo_len.addItems([u for u, _f in RULE_UNIT_TABLE["length"][1]])
         combo_ang = QComboBox()
