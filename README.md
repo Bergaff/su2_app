@@ -85,3 +85,7 @@ python -m pip install -r docs/requirements-pdf.txt
 python -m playwright install chromium
 python docs/build_pdf.py
 ```
+
+## Идеи развития
+
+[TurboOpt и HydroOpt](docs/turboopt-hydroopt.md) — концепции приложений для турбомашин и насосов, первые расчётные задачи и план проверки спроса.
