@@ -122,6 +122,9 @@ def rpc(payload):
 try:
     r = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     check("мост: initialize", r["result"]["serverInfo"]["name"] == "aeroopt", r)
+    from mcp.connection import probe_local_mcp
+    ok, message = probe_local_mcp(free_port, timeout=2)
+    check("диагностика отвечает при подключённом агенте", ok, message)
     proc.stdin.write(json.dumps({"jsonrpc": "2.0",
                                  "method": "notifications/initialized"}) + "\n")
     proc.stdin.flush()
@@ -142,7 +145,8 @@ finally:
     except Exception:
         proc.kill()
     tcp.stop()
-    time.sleep(0.3)
+    tcp.join(timeout=2)
+    check("TCP-сервер остановлен", not tcp.is_alive())
 
 print("== Маршалинг в главный поток Qt ==")
 try:

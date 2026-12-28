@@ -70,7 +70,10 @@ class FlapUI(unittest.TestCase):
                               return_value=(str(csv), 'CSV')):
                 loaded = w.mcp_handlers()['load_measurements_csv']({})
             self.assertTrue(loaded['loaded'], loaded)
-            report = w.mcp_handlers()['compare_measurements']({})
+            # Текущий фильтр таблицы GUI не должен прятать другой режим
+            # от агента или искажать сравнение измерений.
+            with patch.object(w, '_active_rows', return_value=[]):
+                report = w.mcp_handlers()['compare_measurements']({})
             self.assertEqual(report['matched_converged'], 1)
             self.assertAlmostEqual(report['summary']['cl']['bias'], .04)
             self.assertEqual(w.mcp_handlers()['get_measurements']({})['count'], 1)

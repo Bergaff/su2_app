@@ -16,7 +16,7 @@ class ConnectionTests(unittest.TestCase):
             root = Path(tmp)
             (root/'mcp').mkdir()
             (root/'mcp'/'bridge.py').write_text('pass')
-            cfg, note = agent_config(str(root), 8765, frozen=True, python='python')
+            cfg, note = agent_config(str(root), 8765, frozen=True)
             self.assertEqual(cfg['mcpServers']['aeroopt']['command'], 'python')
             self.assertIn('Python', note)
             (root/'AeroOptMCP.exe').write_bytes(b'test')

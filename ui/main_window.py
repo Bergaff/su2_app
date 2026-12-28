@@ -441,7 +441,8 @@ class _McpInvoker(QObject):
 class McpTcpServer(threading.Thread):
     """TCP-сервер MCP: 127.0.0.1, line-delimited JSON-RPC.
 
-    Живёт в приложении; соединения обрабатывает последовательно.
+    Живёт в приложении; каждый клиент получает собственную MCP-сессию,
+    чтобы долгоживущий мост не блокировал проверку связи и других агентов.
     """
 
     def __init__(self, invoker, host="127.0.0.1", port=8765, log=None):
@@ -451,13 +452,12 @@ class McpTcpServer(threading.Thread):
         self._port = int(port)
         self._log = log or (lambda *a: None)
         self._sock = None
-        self._stop = False
+        self._stopping = False
+        self._clients = set()
+        self._clients_lock = threading.Lock()
         self.port = self._port
 
     def run(self):
-        from mcp.server import AeroMcpServer
-        srv = AeroMcpServer(
-            executor=lambda name, args: self._invoker.dispatch(name, args))
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -467,30 +467,46 @@ class McpTcpServer(threading.Thread):
                       "другом порту." % (self._port, exc))
             self._sock.close()
             return
-        self._sock.listen(2)
+        self._sock.listen(16)
         self._sock.settimeout(0.5)
-        self.port = self._port
+        self.port = self._sock.getsockname()[1]
         self._log("MCP: сервер на %s:%d — инструменты: %d"
-                  % (self._host, self._port, len(_mcp_tools_list())))
-        while not self._stop:
-            try:
-                conn, addr = self._sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if self._stop:
-                conn.close()
-                break
-            try:
-                self._serve(conn, srv, addr)
-            except Exception as exc:
-                self._log("MCP: ошибка соединения %s: %s" % (addr, exc))
-            finally:
+                  % (self._host, self.port, len(_mcp_tools_list())))
+        try:
+            while not self._stopping:
                 try:
+                    conn, addr = self._sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if self._stopping:
                     conn.close()
-                except Exception:
-                    pass
+                    break
+                # Один долгоживущий stdio-мост не должен блокировать
+                # диагностику или другого агента. Состояние MCP — на клиента.
+                with self._clients_lock:
+                    self._clients.add(conn)
+                threading.Thread(target=self._serve_client, args=(conn, addr),
+                                 daemon=True, name="AeroMcpClient").start()
+        finally:
+            self._sock.close()
+
+    def _serve_client(self, conn, addr):
+        from mcp.server import AeroMcpServer
+        srv = AeroMcpServer(
+            executor=lambda name, args: self._invoker.dispatch(name, args))
+        try:
+            with conn:
+                self._serve(conn, srv, addr)
+        except OSError as exc:
+            if not self._stopping:
+                self._log("MCP: ошибка соединения %s: %s" % (addr, exc))
+        except Exception as exc:
+            self._log("MCP: ошибка соединения %s: %s" % (addr, exc))
+        finally:
+            with self._clients_lock:
+                self._clients.discard(conn)
 
     def _serve(self, conn, srv, addr):
         if addr[0] not in ("127.0.0.1", "::1", "localhost"):
@@ -498,28 +514,31 @@ class McpTcpServer(threading.Thread):
                       % addr[0])
             return
         conn.settimeout(900.0)
-        f = conn.makefile("r", encoding="utf-8", newline="\n")
-        for line in f:
-            if self._stop:
-                break
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                reply = srv.handle_line(line)
-            except Exception as exc:
-                self._log("MCP: обработчик упал: %s" % exc)
-                reply = None
-            if reply:
-                conn.sendall((reply + "\n").encode("utf-8"))
+        with conn.makefile("r", encoding="utf-8", newline="\n") as f:
+            for line in f:
+                if self._stopping:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    reply = srv.handle_line(line)
+                except Exception as exc:
+                    self._log("MCP: обработчик упал: %s" % exc)
+                    reply = None
+                if reply:
+                    conn.sendall((reply + "\n").encode("utf-8"))
 
     def stop(self):
-        self._stop = True
-        try:
-            if self._sock:
-                self._sock.close()
-        except Exception:
-            pass
+        self._stopping = True
+        if self._sock:
+            self._sock.close()
+        with self._clients_lock:
+            for conn in tuple(self._clients):
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
 
 def _mcp_tools_list():
@@ -9226,7 +9245,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         # _results_rows() содержит только коэффициенты и теряет режим,
         # высоту и флаг ручного редактирования. Не подставлять ТЕКУЩУЮ
         # скорость в старые прогоны — так агент сопоставит чужие режимы.
-        source = self._active_rows() if self.all_results else self._results_rows()
+        # Выбор режима в GUI фильтрует таблицу, но агенту нужны ВСЕ
+        # сохранённые прогоны: совпадение условий определяет сравнение.
+        source = self.all_results if self.all_results else self._results_rows()
         out = []
         for r in source:
             if r.get("error"):
@@ -9595,6 +9616,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         t = getattr(self, "_mcp_tcp", None)
         if t is not None:
             t.stop()
+            t.join(timeout=1)
             self._mcp_tcp = None
 
     def _mcp_execute(self, payload, result_queue):
@@ -9625,7 +9647,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         try:
             cfg, install_note = agent_config(
                 root, port, frozen=bool(getattr(sys, "frozen", False)),
-                python=sys.executable)
+                python=("python" if getattr(sys, "frozen", False)
+                        else sys.executable))
         except FileNotFoundError as exc:
             QMessageBox.warning(self, "MCP", str(exc))
             return

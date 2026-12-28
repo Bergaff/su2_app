@@ -22,7 +22,9 @@ def agent_config(install_dir, port=8765, *, frozen=False, python=None):
             bridge = os.path.join(root, "_internal", "mcp", "bridge.py")
         if not os.path.isfile(bridge):
             raise FileNotFoundError("mcp/bridge.py не найден в сборке")
-        cmd, args = python or sys.executable, [bridge, "--port", str(int(port))]
+        # sys.executable в frozen-сборке — AeroOpt.exe без stdio, НЕ Python.
+        cmd, args = python or ("python" if frozen else sys.executable), [
+            bridge, "--port", str(int(port))]
         note = ("В сборке нет AeroOptMCP.exe: на машине агента нужен Python 3.9+. "
                 "Пересоберите приложение для подключения без Python."
                 if frozen else "Запуск из исходников: используется текущий Python.")

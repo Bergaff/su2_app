@@ -38,6 +38,24 @@ class Measurements(unittest.TestCase):
         self.assertEqual(compare_measurements(obs, ambiguous)['points'][0]['status'],
                          'ambiguous')
 
+    def test_flap_and_geometry_need_matching_metadata(self):
+        obs = [dict(aoa=4, speed_kmh=250, altitude_m=0, cl=.5)]
+        base = dict(aoa=4, speed=250/3.6, altitude=0,
+                    cl=.55, converged=True, geometry_ref='wing-A')
+        report = compare_measurements(obs, [dict(base, flap_angle=20)])
+        self.assertEqual(report['points'][0]['status'], 'missing_metadata')
+        report = compare_measurements([dict(obs[0], flap_angle=20)], [base])
+        self.assertEqual(report['points'][0]['status'], 'missing_metadata')
+        report = compare_measurements([dict(obs[0], geometry_ref='wing-B')], [base])
+        self.assertEqual(report['points'][0]['status'], 'unmatched')
+        report = compare_measurements([dict(obs[0], geometry_ref='wing-A')],
+                                      [dict(base, geometry_ref=None)])
+        self.assertEqual(report['points'][0]['status'], 'missing_metadata')
+        report = compare_measurements([dict(obs[0], geometry_ref='wing-A',
+                                            flap_angle=20)],
+                                      [dict(base, flap_angle=20)])
+        self.assertEqual(report['points'][0]['status'], 'matched')
+
     def test_reject_bad_units_and_values(self):
         for obs in ([dict(aoa=4, cl=.5)],
                     [dict(aoa=4, speed_kmh=250, speed_m_s=70, cl=.5)],

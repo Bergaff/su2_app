@@ -138,9 +138,17 @@ def compare_measurements(measured_rows, calculated_rows, *,
                     continue
                 if abs(model["flap_angle"] - obs["flap_angle"]) > flap_tolerance:
                     continue
-            if (obs["geometry_ref"] and model["geometry_ref"]
-                    and obs["geometry_ref"] != model["geometry_ref"]):
+            elif model["flap_angle"] is not None:
+                # Не считать измерение с неизвестным положением закрылка
+                # точкой при известной (даже нулевой) механизации модели.
+                incomplete = True
                 continue
+            if obs["geometry_ref"]:
+                if not model["geometry_ref"]:
+                    incomplete = True
+                    continue
+                if obs["geometry_ref"] != model["geometry_ref"]:
+                    continue
             possible.append(model)
         row = {"index": index, "aoa": obs["aoa"],
                "speed_m_s": obs["speed_m_s"], "source": obs["source"]}
@@ -156,6 +164,8 @@ def compare_measurements(measured_rows, calculated_rows, *,
             flags.append("Геометрия опыта и расчёта не подтверждена одинаковым идентификатором.")
         if obs["altitude_m"] is None:
             flags.append("В опыте не указана высота: полное совпадение режима не подтверждено.")
+        if obs["flap_angle"] is None:
+            flags.append("В опыте не указан угол закрылка: конфигурация механизации не подтверждена.")
         if not model["converged"]:
             flags.append("Расчёт без подтверждённой сходимости исключён из статистики.")
         if model["edited"]:
