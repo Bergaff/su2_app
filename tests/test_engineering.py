@@ -216,8 +216,11 @@ class Tests(unittest.TestCase):
                 self.assertFalse(w.bodies)
                 w.tree.setCurrentItem(w.item_flaps_slats)
                 target.click()
-            self.assertTrue(w.flap_slide.isEnabled() and w.slat_slide.isEnabled())
-            self.assertFalse(w.slat_chord_ratio.isEnabled() or w.flap_hinge_depth.isEnabled())
+            self.assertFalse(w.flap_slide.isEnabled())  # простой: без сдвига
+            self.assertTrue(w.flap_hinge_depth.isEnabled() and w.slat_slide.isEnabled())
+            w.flap_kind.setCurrentIndex(1)  # щелевой: сдвиг включён
+            self.assertTrue(w.flap_slide.isEnabled())
+            self.assertFalse(w.slat_chord_ratio.isEnabled())
             w.session = CalculationSession(str(self.root))
             w.session.results = self.rows
             for i in range(len(self.rows)):

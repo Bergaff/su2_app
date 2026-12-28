@@ -1521,9 +1521,9 @@ class OptimizationWorker(QThread):
                                gpu_percent=gpu_percent)
             # =============================================================
             res = worker.run(fp.aoa)
-            res['speed'] = phys['speed']
-            res['altitude'] = phys['altitude']
-            res['mach'] = phys['mach']
+            res['speed'] = phys.get('speed', 0.0)
+            res['altitude'] = phys.get('altitude', 0.0)
+            res['mach'] = phys.get('mach', 0.0)
             mass = getattr(fp, 'mass_kg', None)
             if mass is not None:
                 area = .5*(cand['chord_root']+cand['chord_tip'])*cand['span']
@@ -1537,7 +1537,8 @@ class OptimizationWorker(QThread):
                 cl_w += w * res["cl"]
                 cd_w += w * max(res["cd"], 1e-9)
                 w_sum += w
-        if self._stop or w_sum <= 0:
+        if (self._stop or w_sum <= 0 or len(results) != len(self.flight_points)
+                or any(r.get('error') or r.get('converged') is False for r in results)):
             return {"ok": False, "results": results}
         cl_avg = cl_w / w_sum
         cd_avg = max(cd_w / w_sum, 1e-9)

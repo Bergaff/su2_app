@@ -1444,6 +1444,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         flap_lay.addRow("Мин. толщина задней кромки крыла (м):", self.w_te_min)
         flap_lay.addRow("Сдвиг назад (доля):", self.flap_slide)
         flap_lay.addRow(hint("Крыло разрезается по заданной хорде: закрылок занимает его заднюю часть. Проверяйте щель и итоговую сетку для каждого положения."))
+        self.flap_preset = QComboBox()
+        for name, kind, angle, slide in (("Убраны", "plain", 0, 0),
+                                          ("Взлёт", "slotted", 10, .025),
+                                          ("Посадка", "slotted", 25, .08)):
+            self.flap_preset.addItem(name, (kind, angle, slide))
+        self.btn_apply_flap_preset = QPushButton("Применить состояние к крылу")
+        self.btn_apply_flap_preset.clicked.connect(self.apply_flap_preset)
+        flap_lay.addRow("Режим механизации:", self.flap_preset)
+        flap_lay.addRow(self.btn_apply_flap_preset)
         self.flap_enabled.stateChanged.connect(lambda checked: self._toggle_flap_controls(checked))
         lay6.addWidget(flap_group)
         slat_group = QGroupBox("Предкрылки")
@@ -5838,6 +5847,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         t_save_start = time.time()
         self.log_text.append("\n" + "=" * 50)
         self.log_text.append("ПОСТРОЕНИЕ РАСЧЁТНОЙ СЕТКИ")
+        if self.flap_enabled.isChecked() and any(b.get('role') == 'flap' for b in visible):
+            self.log_text.append(
+                f"Внимание: проектная щель закрылка {self.flap_gap.value()*1000:.1f} мм. "
+                "Замкнутость STL не доказывает, что объёмная сетка разрешила "
+                "щель. Проверьте сохранность отдельных поверхностей, "
+                "локальный шаг/слои и сходимость результата на нескольких сетках. "
+                "Стационарный SU2 не даёт достоверную картину всех вихрей.")
         self.log_text.append(f"   Старт: {datetime.now().strftime('%H:%M:%S')}, "
                              f"компонентов: {len(visible)}, "
                              f"качество: {self.combo_mesh_quality.currentText()}")
@@ -6886,6 +6902,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return
         ref_data = self.calculate_reference_data()
         flight_points = self._get_opt_points()
+        if self.flap_enabled.isChecked():
+            self.log_text.append("Внимание: каждое положение закрылка получает свою сетку. Сохранность щели и сходимость по шагу проверьте отдельно; стационарный расчёт не описывает всю нестационарную вихревую картину.")
         if any(p.flap_angle is not None or p.flap_slide is not None or p.flap_kind is not None
                for p in flight_points) and not self.flap_enabled.isChecked():
             self.log_text.append("Внимание: сначала включите закрылок и сгенерируйте крыло.")
@@ -6905,7 +6923,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         }
         if self.flap_enabled.isChecked():
             initial_params['flap_deflection'] = self.flap_deflection.value()
-            initial_params['flap_slide'] = self.flap_slide.value()
+            initial_params['flap_slide'] = (self.flap_slide.value() if self.flap_kind.currentData() == 'slotted' else 0)
+            initial_params['flap_kind'] = self.flap_kind.currentData()
             initial_params['flap_hinge_depth'] = self.flap_hinge_depth.value()
         if self.slat_enabled.isChecked():
             initial_params['slat_deflection'] = self.slat_deflection.value()
@@ -7317,6 +7336,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return
         ref_data = self.calculate_reference_data()
         flight_points = self._get_opt_points()
+        if self.flap_enabled.isChecked():
+            self.log_text.append("Внимание: каждое положение закрылка получает свою сетку. Сохранность щели и сходимость по шагу проверьте отдельно; стационарный расчёт не описывает всю нестационарную вихревую картину.")
+        if any(p.flap_angle is not None or p.flap_slide is not None or p.flap_kind is not None
+               for p in flight_points) and not self.flap_enabled.isChecked():
+            self.log_text.append('Внимание: сначала включите закрылок и сгенерируйте крыло.')
+            return
+        if self.flap_enabled.isChecked():
+            for cand in cands:
+                cand['flap_kind'] = self.flap_kind.currentData()
+                cand['flap_slide'] = (self.flap_slide.value() if self.flap_kind.currentData() == 'slotted' else 0)
         self.btn_start_doe.setEnabled(False)
         self.btn_start_opt.setEnabled(False)
         if getattr(self, "_doe_gen_index", 1) <= 1:
@@ -8347,6 +8376,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # =============================================================
     # МЕХАНИЗАЦИЯ / KINK
     # =============================================================
+    def apply_flap_preset(self):
+        """Явно сменить положение: создать новую геометрию; сетка старого
+        положения недействительна и строится только по команде пользователя."""
+        kind, angle, slide = self.flap_preset.currentData()
+        self.flap_enabled.setChecked(True)
+        self.flap_kind.setCurrentIndex(self.flap_kind.findData(kind))
+        self.flap_deflection.setValue(angle)
+        self.flap_slide.setValue(slide)
+        self.generate_wing_mesh_parametric(self.w_span.value(),
+            self.w_chord_root.value(), self.w_chord_tip.value())
+
     def _toggle_flap_controls(self, checked):
         self.flap_deflection.setEnabled(checked)
         self.flap_span_ratio.setEnabled(checked)
@@ -9376,7 +9416,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         return {'points': out}
 
     def _mcp_get_geometry_report(self, args):
-        return {'bodies': [{'role': b.get('role'),
+        from scipy.spatial import cKDTree
+        wings = [b['mesh'] for b in self.bodies if b.get('role') == 'wing' and b.get('mesh') is not None]
+        flaps = [b['mesh'] for b in self.bodies if b.get('role') == 'flap' and b.get('mesh') is not None]
+        sampled_gap = None
+        if wings and flaps:
+            sampled_gap = float(cKDTree(wings[0].points).query(flaps[0].points)[0].min())
+        return {'sampled_vertex_gap_m': sampled_gap,
+                'sampled_gap_note': 'Расстояние между вершинами НЕ доказывает минимальный зазор между гранями или сохранность щели в сетке.',
+                'bodies': [{'role': b.get('role'),
                            'closed': bool(b['mesh'].n_open_edges == 0),
                            'faces': int(b['mesh'].n_cells)}
                           for b in self.bodies if b.get('mesh') is not None],

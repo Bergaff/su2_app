@@ -302,6 +302,13 @@ def _separate_touching_components(body_meshes, h_surf, log=print):
             gap = np.maximum(lo_i - hi_j, lo_j - hi_i)
             if gap.max() > tol:
                 continue
+            # Bbox крыло/закрылок перекрываются даже при проектной щели.
+            # Нельзя менять пользователем заданный зазор только по bbox:
+            # сначала убеждаемся, что поверхности действительно близки.
+            from scipy.spatial import cKDTree
+            near = float(cKDTree(pts_i).query(pts_j, k=1)[0].min())
+            if near > tol:
+                continue
             # пересечение объёмов? тогда это честный transversal-случай
             cij = _surface_contains(pts_j, fcs_j, pts_i)
             cji = _surface_contains(pts_i, fcs_i, pts_j)

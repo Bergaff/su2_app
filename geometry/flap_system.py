@@ -22,6 +22,29 @@ def _solid(rings):
     return mesh
 
 
+def _rounded_end(x, top, bottom, radius, direction):
+    """Две четверти окружности радиуса r и плоская перемычка между ними.
+
+    Возвращает ровно 8 промежуточных вершин сверху вниз; direction=+1
+    для задней кромки, -1 для носка закрылка.
+    """
+    t = top - bottom
+    if t <= 0:
+        raise ValueError('Нулевая толщина кромки')
+    if radius < 0 or radius * 2 >= t:
+        raise ValueError('Радиус кромки должен быть меньше половины её локальной толщины')
+    if radius == 0:
+        return [np.array([x, top-t*k/9]) for k in range(1, 9)]
+    out = []
+    for angle in np.linspace(0, math.pi/2, 5)[1:]:
+        out.append(np.array([x+direction*radius*math.sin(angle),
+                             top-radius+radius*math.cos(angle)]))
+    for angle in np.linspace(math.pi/2, math.pi, 5)[:-1]:
+        out.append(np.array([x+direction*radius*math.sin(angle),
+                             bottom+radius+radius*math.cos(angle)]))
+    return out
+
+
 def _profile(chord, code, twist, cut, side, min_te, radius):
     """Обрезка исходной NACA-секции в долях хорды; торец скруглён дугой.
 
@@ -43,19 +66,19 @@ def _profile(chord, code, twist, cut, side, min_te, radius):
         contour = list(u[::-1]) + list(l[1:])
         # close at the trailing edge, upper -> lower through bulging arc
         top, bottom = u[-1], l[-1]
-        bulge = min(radius, max(0, abs(top[1]-bottom[1]) / 2))
-        for theta in np.linspace(math.pi, 0, 7)[1:-1]:
-            contour.append(np.array([top[0] + bulge*math.sin(theta),
-                                     (top[1]+bottom[1])/2 + (top[1]-bottom[1])/2*math.cos(theta)]))
+        contour.extend(reversed(_rounded_end(top[0], top[1], bottom[1],
+                                              radius, +1)))
     else:
         # TE upper -> LE upper -> LE lower -> TE lower; LE arc bulges forward
         contour = list(u[::-1])
         top, bottom = u[0], l[0]
-        bulge = min(radius, max(0, abs(top[1]-bottom[1]) / 2))
-        for theta in np.linspace(0, math.pi, 7)[1:-1]:
-            contour.append(np.array([top[0] - bulge*math.sin(theta),
-                                     (top[1]+bottom[1])/2 + (top[1]-bottom[1])/2*math.cos(theta)]))
+        contour.extend(_rounded_end(top[0], top[1], bottom[1], radius, -1))
         contour.extend(l)
+        # ЗК самого закрылка/внешней неподвижной части: округлённое
+        # замыкание снизу вверх вместо элемента нулевой толщины.
+        top, bottom = u[-1], l[-1]
+        contour.extend(reversed(_rounded_end(top[0], top[1], bottom[1],
+                                              radius, +1)))
     # all contours require identical ring length across stations
     tw = math.radians(twist)
     out = []
@@ -117,7 +140,7 @@ def generate_split_wing(span, chord_root, chord_tip, sweep_deg, twist_deg,
     if not (span > 0 and chord_root > 0 and chord_tip > 0 and
             0 <= start < end < 1 and .1 <= flap_chord <= .4 and
             .0005 <= gap < min(chord_root, chord_tip)*.1 and radius >= 0 and
-            0 < min_te < min(chord_root, chord_tip)*.05 and
+            0 <= min_te < min(chord_root, chord_tip)*.05 and
             kind in ('plain', 'slotted') and 0 <= hinge_depth <= 1 and
             0 <= deflection <= 45 and
             (kind == 'slotted' or slide == 0)):
@@ -150,7 +173,7 @@ def generate_split_wing(span, chord_root, chord_tip, sweep_deg, twist_deg,
                 continue
             stations = sorted(set([a, b] + ([kink] if kink and a < kink < b else [])))
             stations = stations if sign == 1 else stations[::-1]
-            parts.append(_solid([ring(e, sign, 'rear', cut-.001) for e in stations]))
+            parts.append(_solid([ring(e, sign, 'rear', cut-.001, r=radius) for e in stations]))
     fixed = union_to_polydata(parts, log=lambda *_: None)
     if fixed is None or fixed.n_open_edges:
         raise ValueError('Не удалось объединить неподвижную часть крыла')
