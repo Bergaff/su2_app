@@ -1850,6 +1850,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         try:
             _mcp_menu = self.menuBar().addMenu("ИИ (MCP)")
             _mcp_menu.addAction("Подключить ИИ-агента…", self.mcp_connect_agent)
+            _mcp_menu.addAction("Чат с DeepSeek API…", self.open_api_chat)
             _mcp_menu.addAction("Остановить подключение", self.mcp_stop_server)
             _mcp_menu.addAction("Загрузить измерения CSV…",
                                 lambda: self._mcp_load_measurements_csv({}))
@@ -9587,6 +9588,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 "params": self._doe_current_values(),
                 "generations_done": getattr(self, "_doe_gen_index", 0),
                 "generations_total": getattr(self, "_doe_gen_total", 0)}
+
+    def open_api_chat(self):
+        """Прямой чат API пользуется тем же реестром инструментов, что MCP."""
+        from ui.api_chat import ApiChatDialog
+        ApiChatDialog(self).exec_()
 
     def mcp_connect_agent(self):
         """Одна точка входа для всех MCP-клиентов; сервер не дублируем."""

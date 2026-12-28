@@ -324,7 +324,9 @@ def build():
     for pkg in local_packages:
         cmd.append(f"--collect-submodules={pkg}")
 
-    for resource in ("docs/manual.md", "docs/images", "docs/reference", "README.md", "ENGINEERING.md"):
+    for resource in ("docs/manual.md", "docs/mcp-measurements.md",
+                     "docs/deepseek-api-chat.md", "docs/flap-mechanization.md",
+                     "docs/images", "docs/reference", "README.md", "ENGINEERING.md"):
         destination = resource if os.path.isdir(os.path.join(project_root, resource)) else os.path.dirname(resource) or "."
         cmd.append(f"--add-data={os.path.join(project_root, resource)}{os.pathsep}{destination}")
 
