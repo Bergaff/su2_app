@@ -41,6 +41,23 @@ class FlapGeometry(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate_split_wing(*args, gap=.00001)
 
+    def test_kink_stays_volume_after_stl_roundtrip(self):
+        import tempfile
+        import pyvista as pv
+        from geometry.flap_system import generate_split_wing
+        from geometry.solid_union import _as_trimesh, union_to_polydata
+        wing, flaps = generate_split_wing(9.02, 1.44, .58, 12, 2,
+            'NACA2412', radius=.0005, deflection=15, kind='slotted',
+            slide=.06, kink=.4, kink_chord=.95, sweep_outer=8)
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d)/'wing.stl')
+            wing.save(path)
+            loaded = pv.read(path)
+            self.assertTrue(_as_trimesh(loaded).is_volume)
+            combined = union_to_polydata([loaded]+flaps, log=lambda *_: None)
+            self.assertIsNotNone(combined)
+            self.assertEqual(combined.n_open_edges, 0)
+
     def test_minimum_te(self):
         from physics.airfoils import generate_naca4_section
         x, z = generate_naca4_section(1, '0012', min_te_thickness=.008)

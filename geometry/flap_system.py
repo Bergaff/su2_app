@@ -173,7 +173,7 @@ def generate_split_wing(span, chord_root, chord_tip, sweep_deg, twist_deg,
                 continue
             stations = sorted(set([a, b] + ([kink] if kink and a < kink < b else [])))
             stations = stations if sign == 1 else stations[::-1]
-            parts.append(_solid([ring(e, sign, 'rear', cut-.001, r=radius) for e in stations]))
+            parts.append(_solid([ring(e, sign, 'rear', cut-.002, r=radius) for e in stations]))
     fixed = union_to_polydata(parts, log=lambda *_: None)
     if fixed is None or fixed.n_open_edges:
         raise ValueError('Не удалось объединить неподвижную часть крыла')
@@ -195,13 +195,13 @@ def generate_split_wing(span, chord_root, chord_tip, sweep_deg, twist_deg,
     from scipy.spatial import cKDTree
     import trimesh
     wall = trimesh.Trimesh(vertices=fixed.points,
-                           faces=fixed.faces.reshape(-1, 4)[:, 1:], process=True)
+                           faces=fixed.faces.reshape(-1, 4)[:, 1:], process=False)
     for flap in flaps:
         nearest = float(cKDTree(flap.points).query(fixed.points, k=1)[0].min())
         if nearest < min(gap*.25, .001):
             raise ValueError('Закрылок касается крыла: увеличьте щель или сдвиг')
         moving = trimesh.Trimesh(vertices=flap.points,
-                                faces=flap.faces.reshape(-1, 4)[:, 1:], process=True)
+                                faces=flap.faces.reshape(-1, 4)[:, 1:], process=False)
         clash = trimesh.boolean.intersection([wall, moving], engine='manifold')
         if clash is not None and abs(clash.volume) > 1e-10:
             raise ValueError('Закрылок пересекает крыло: увеличьте щель или сдвиг')

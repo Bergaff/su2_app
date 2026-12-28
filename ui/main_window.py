@@ -1435,7 +1435,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.flap_kind.currentIndexChanged.connect(lambda: self.flap_slide.setEnabled(
             self.flap_enabled.isChecked() and self.flap_kind.currentData() == "slotted"))
         self.flap_gap = QDoubleSpinBox(); self.flap_gap.setRange(0.001, 0.1); self.flap_gap.setDecimals(4); self.flap_gap.setSingleStep(0.001); self.flap_gap.setValue(0.005); self.flap_gap.setSuffix(" м")
-        self.flap_radius = QDoubleSpinBox(); self.flap_radius.setRange(0, 0.02); self.flap_radius.setDecimals(4); self.flap_radius.setSingleStep(0.0005); self.flap_radius.setValue(0.001); self.flap_radius.setSuffix(" м")
+        self.flap_radius = QDoubleSpinBox(); self.flap_radius.setRange(0, 0.02); self.flap_radius.setDecimals(4); self.flap_radius.setSingleStep(0.0005); self.flap_radius.setValue(0.0005); self.flap_radius.setSuffix(" м")
         self.w_te_min = QDoubleSpinBox(); self.w_te_min.setRange(0, 0.05); self.w_te_min.setDecimals(4); self.w_te_min.setSingleStep(0.001); self.w_te_min.setValue(0.002); self.w_te_min.setSuffix(" м")
         flap_lay.addRow("Тип закрылка:", self.flap_kind)
         flap_lay.addRow("Ось по толщине носка (0…1):", self.flap_hinge_depth)
