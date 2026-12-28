@@ -304,7 +304,7 @@ def _coverage(points, tets, ext, body_pts, body_faces, tol):
 def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
                                 min_recovery=DEFAULT_MIN_RECOVERY, log=print,
                                 target_edge=None, max_surface_faces=400_000,
-                                refine_face_budget=120_000,
+                                refine_face_budget=20_000,
                                 body_pts=None, body_faces=None,
                                 thin_zones=None, h_thin=None, domain=None):
     """Телооблегающая сетка через gmsh с гладким полем размера.
@@ -372,16 +372,14 @@ def build_body_fitted_grid_gmsh(body_meshes, body_min, body_max, margin,
             try:
                 # Бюджет граней — как в TetGen-пути: грубый STL + мелкий
                 # шаг иначе взрывается до сотен тысяч граней.
-                h_use, est, fitted = _sr.fit_refine_step(
+                h_use, est0, est1, fitted = _sr.fit_refine_step(
                     body_pts, body_faces, target_edge,
                     refine_face_budget)
                 if fitted:
                     log("   Внимание: шаг %.4f м дал бы ≈%d граней — "
                         "ограничиваю до %.4f м (≈%d граней), чтобы "
-                        "объёмная сетка не строилась десятки минут"
-                        % (target_edge, est, h_use,
-                           _sr.estimate_refined_faces(body_pts, body_faces,
-                                                      h_use)))
+                        "объёмная сетка строилась минуты, а не десятки "
+                        "минут" % (target_edge, est0, h_use, est1))
                 v2, f2, info = _sr.refine_to_edge_length(
                     body_pts, body_faces, h_use,
                     max_faces=max_surface_faces)

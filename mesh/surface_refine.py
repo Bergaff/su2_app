@@ -480,18 +480,29 @@ def estimate_refined_faces(vertices, faces, target_edge):
     return int((per_face ** 2).sum())
 
 
-def fit_refine_step(vertices, faces, target_edge, face_budget):
+def fit_refine_step(vertices, faces, target_edge, face_budget,
+                    max_iters=8):
     """Подгоняет шаг уплотнения под бюджет граней ДО дробления.
 
     Грубый STL (например, официальный 508-гранный профиль) с мелким
     шагом взрывается до сотен тысяч граней: объёмная сетка на таком
-    строится десятки минут. Возврат: (шаг, оценка_граней, подогнан).
+    строится десятки минут. Подгонка ИТЕРАТИВНАЯ: квантование
+    (ceil по каждому ребру) делает одну sqrt-коррекцию неточной —
+    после неё оценка могла остаться выше бюджета, и TetGen получал
+    73k граней вместо согласованных ~120k (≈10 минут вместо ~2).
+
+    Возврат: (шаг, оценка_при_цели, оценка_при_шаге, подогнан).
     """
     target_edge = float(target_edge)
-    est = estimate_refined_faces(vertices, faces, target_edge)
-    if est <= float(face_budget):
-        return target_edge, est, False
-    h = target_edge * float(np.sqrt(est / float(face_budget)))
-    h = max(h, target_edge)
-    est2 = estimate_refined_faces(vertices, faces, h)
-    return h, est2, True
+    est0 = estimate_refined_faces(vertices, faces, target_edge)
+    if est0 <= float(face_budget):
+        return target_edge, est0, est0, False
+    h = target_edge
+    est = est0
+    for _ in range(max_iters):
+        h = max(h * float(np.sqrt(est / float(face_budget))) * 1.02,
+                h * 1.05, target_edge)
+        est = estimate_refined_faces(vertices, faces, h)
+        if est <= float(face_budget):
+            return h, est0, est, True
+    return h, est0, est, True

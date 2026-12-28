@@ -642,6 +642,53 @@ from ui.i18n import Combo as QComboBox, tr
 from ui import studio
 
 
+# ---------------------------------------------------------------------------
+# Единицы значений правил (как в COMSOL): хранение в базовых единицах
+# (м, °, кг), отображение — в выбранных пользователем.
+# ---------------------------------------------------------------------------
+RULE_UNIT_TABLE = {
+    "length": ("Длина", (("м", 1.0), ("мм", 0.001), ("см", 0.01),
+                         ("дюйм", 0.0254))),
+    "angle": ("Углы", (("°", 1.0), ("рад", 57.29577951308232))),
+    "mass": ("Масса", (("кг", 1.0), ("т", 1000.0), ("г", 0.001))),
+}
+
+RULE_PARAM_DIMENSION = {
+    "span": "length", "chord_root": "length", "chord_tip": "length",
+    "sweep": "angle", "twist": "angle", "mass": "mass",
+}
+
+DEFAULT_RULE_UNITS = {"length": "м", "angle": "°", "mass": "кг"}
+
+
+def rule_display_value(value, dimension, unit):
+    """Значение правила в выбранной единице (строкой, с суффиксом).
+
+    ``value`` хранится в базовой единице размерности (м, °, кг);
+    отображаем value / фактор выбранной единицы.
+    """
+    spec = RULE_UNIT_TABLE.get(dimension)
+    if spec is None:
+        return str(value)
+    factors = dict(spec[1])
+    if unit not in factors:
+        unit = spec[1][0][0]
+    factor = factors[unit]
+
+    def _one(v):
+        try:
+            v = float(v) / factor
+        except (TypeError, ValueError):
+            return str(v)
+        if abs(v - round(v)) < 1e-9 and abs(v) < 1e6:
+            return "%g" % round(v)
+        return "%.6g" % v
+
+    if isinstance(value, (list, tuple)):
+        return "[%s, %s] %s" % (_one(value[0]), _one(value[1]), unit)
+    return "%s %s" % (_one(value), unit)
+
+
 class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     model_edges = False
 
@@ -997,6 +1044,39 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         pg_lay.addWidget(self.combo_preset)
         pg_lay.addWidget(btn_load_preset_rules)
         rules_lay.addWidget(preset_group)
+        # Единицы значений правил (как в COMSOL): отдельные селекторы
+        # для длины, углов и массы + «Применить».
+        units_group = QGroupBox("Единицы значений правил")
+        uf = QFormLayout(units_group)
+        combo_len = QComboBox()
+        combo_len.addItems([u for u, _f in RULE_UNIT_TABLE["length"][1]])
+        combo_ang = QComboBox()
+        combo_ang.addItems([u for u, _f in RULE_UNIT_TABLE["angle"][1]])
+        combo_mas = QComboBox()
+        combo_mas.addItems([u for u, _f in RULE_UNIT_TABLE["mass"][1]])
+        _cur = getattr(self, "_rule_units", dict(DEFAULT_RULE_UNITS))
+        if _cur.get("length") in ("м", "мм", "см", "дюйм"):
+            combo_len.setCurrentText(_cur["length"])
+        if _cur.get("angle") in ("°", "рад"):
+            combo_ang.setCurrentText(_cur["angle"])
+        if _cur.get("mass") in ("кг", "т", "г"):
+            combo_mas.setCurrentText(_cur["mass"])
+        uf.addRow("Длина:", combo_len)
+        uf.addRow("Углы:", combo_ang)
+        uf.addRow("Масса:", combo_mas)
+        btn_apply_units = QPushButton("Применить")
+        btn_apply_units.setObjectName("primary")
+        btn_apply_units.clicked.connect(
+            lambda: self.apply_rule_units(combo_len.currentText(),
+                                          combo_ang.currentText(),
+                                          combo_mas.currentText()))
+        uf.addRow(btn_apply_units)
+        units_group.setToolTip(
+            "В каких единицах показывать значения правил длины, углов и "
+            "массы. Хранение всегда в базовых (м, °, кг) — проверки и "
+            "оптимизация от выбора не зависят.")
+        rules_lay.addWidget(units_group)
+
         rule_help = hint("")
         def show_rules(name):
             rules = PRESETS[name]().rules
@@ -5701,6 +5781,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.log_text.append(f"   Старт: {datetime.now().strftime('%H:%M:%S')}, "
                              f"компонентов: {len(visible)}, "
                              f"качество: {self.combo_mesh_quality.currentText()}")
+        self.log_text.append(
+            "Подсказка: у построения сетки паузы нет — только "
+            "«Остановить» (прогресс этапа теряется). Пауза с сохранением "
+            "прогресса есть в расчёте SU2: применяется ПОСЛЕ текущей "
+            "точки, ничего не обнуляется; число ядер меняют на ходу или "
+            "на паузе — следующая точка стартует с новым значением.")
         self.log_text.append("=" * 50)
         for b in visible:
             try:
@@ -6274,6 +6360,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     keep_rows = True      # прежние строки остаются в таблице
                 else:
                     return
+        self.log_text.append(
+            "Пауза доступна в любой момент расчёта: применяется после "
+            "текущей точки (посчитанное сохраняется), на паузе или на "
+            "ходу можно увеличить число ядер и продолжить.")
         self._store_run()
         self._last_sweep_sig = (self._sweep_signature()
                                 if mode == "sweep" and not plan else None)
@@ -7806,6 +7896,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append(f"Готово: Загружен пресет: {name} "
                                  f"({len(self.rule_set.rules)} правил)")
 
+    def apply_rule_units(self, length_unit, angle_unit, mass_unit):
+        """Применяет выбор единиц (длина/углы/масса) к таблице правил."""
+        self._rule_units = {"length": length_unit, "angle": angle_unit,
+                            "mass": mass_unit}
+        self.update_rules_table()
+        self.log_text.append(
+            "Единицы значений правил: длина %s, углы %s, масса %s "
+            "(внутри хранится в м, °, кг)"
+            % (length_unit, angle_unit, mass_unit))
+
     def update_rules_table(self):
         self.rules_table.setRowCount(0)
         for rule in self.rule_set.rules:
@@ -7814,9 +7914,21 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.rules_table.setItem(row, 0, QTableWidgetItem(rule.name))
             self.rules_table.setItem(row, 1, QTableWidgetItem(rule.parameter))
             self.rules_table.setItem(row, 2, QTableWidgetItem(rule.operator.value))
-            val_str = (f"[{rule.value[0]}, {rule.value[1]}]"
-                       if isinstance(rule.value, list) else str(rule.value))
-            self.rules_table.setItem(row, 3, QTableWidgetItem(val_str))
+            dim = RULE_PARAM_DIMENSION.get(str(rule.parameter).strip())
+            if dim:
+                units = getattr(self, "_rule_units",
+                                dict(DEFAULT_RULE_UNITS))
+                val_str = rule_display_value(rule.value, dim,
+                                             units.get(dim, ""))
+            else:
+                val_str = (f"[{rule.value[0]}, {rule.value[1]}]"
+                           if isinstance(rule.value, list)
+                           else str(rule.value))
+            item = QTableWidgetItem(val_str)
+            if dim:
+                item.setToolTip("Значение показано в выбранных единицах; "
+                                "внутри хранится в базовой (м, °, кг)")
+            self.rules_table.setItem(row, 3, item)
             self.rules_table.setItem(row, 4, QTableWidgetItem(rule.severity.value))
             chk = QCheckBox()
             chk.setChecked(rule.enabled)
@@ -7905,11 +8017,19 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         form.addRow("Единицы:", unit_combo)
 
         def _sync_units():
-            items, _f = _PARAM_UNITS.get(
-                param_combo.currentText().strip(), (["—"], [1.0]))
+            param = param_combo.currentText().strip()
+            items, _f = _PARAM_UNITS.get(param, (["—"], [1.0]))
             unit_combo.blockSignals(True)
             unit_combo.clear()
             unit_combo.addItems(items)
+            # По умолчанию — единица, выбранная на вкладке «Полёт и
+            # правила» для этой размерности.
+            dim = RULE_PARAM_DIMENSION.get(param)
+            if dim:
+                cur = getattr(self, "_rule_units",
+                              dict(DEFAULT_RULE_UNITS)).get(dim)
+                if cur in items:
+                    unit_combo.setCurrentText(cur)
             unit_combo.setVisible(len(items) > 1 or items != ["—"])
             unit_combo.blockSignals(False)
         param_combo.currentTextChanged.connect(_sync_units)

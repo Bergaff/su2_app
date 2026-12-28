@@ -1186,7 +1186,10 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                            min_ratio=2.0, max_volume=None,
                            min_recovery=DEFAULT_MIN_RECOVERY, log=print,
                            target_edge=None, max_surface_faces=400_000,
-                           refine_face_budget=120_000,
+                           # ~20k поверхностных граней: TetGen на таком
+                           # объёме укладывается в минуты. 120k давали
+                           # ~10 минут даже на «простом» профиле.
+                           refine_face_budget=20_000,
                            size_field=False, domain=None, tetgen_only=False):
     """Построить телообтекающую сетку.
 
@@ -1268,16 +1271,18 @@ def build_body_fitted_grid(body_meshes, body_min, body_max, margin,
                 # поверхностных граней и объёмная сетка строится десятки
                 # минут. Шаг подгоняется так, чтобы вышло ~refine_face_budget
                 # граней — быстро и без «предела не выдержан».
-                h_use, est, fitted = _sr.fit_refine_step(
+                h_use, est0, est1, fitted = _sr.fit_refine_step(
                     body_pts, body_faces, target_edge,
                     refine_face_budget)
                 if fitted:
                     log("   Внимание: шаг %.4f м дал бы ≈%d граней — "
                         "ограничиваю до %.4f м (≈%d граней), чтобы "
-                        "объёмная сетка не строилась десятки минут"
-                        % (target_edge, est, h_use,
-                           _sr.estimate_refined_faces(body_pts, body_faces,
-                                                      h_use)))
+                        "объёмная сетка строилась минуты, а не десятки "
+                        "минут" % (target_edge, est0, h_use, est1))
+                    if est1 > refine_face_budget:
+                        log("   Внимание: квантование рёбер — оценка всё "
+                            "ещё выше бюджета %d; объёмная сетка будет "
+                            "дольше" % refine_face_budget)
                 v2, f2, info = _sr.refine_to_edge_length(
                     body_pts, body_faces, h_use,
                     max_faces=max_surface_faces)

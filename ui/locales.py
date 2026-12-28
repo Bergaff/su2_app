@@ -772,7 +772,7 @@ EN = {
   "Сохранить как мой пресет…": "Save as my preset..",
   "Сохранить как...": "Save as...",
   "Сохранить отчёт": "Keep the report",
-  "Сохранить отчёт как… (HTML / TXT)": "Save the report as... (HTML/TXT)",
+  "Отчёт… (HTML / Word / PDF / TXT)": "Report... (HTML / Word / PDF / TXT)",
   "Сохранить паспорт": "Keep your passport",
   "Сохранить поляру": "Save the polar",
   "Сохранить правила": "Keep the rules",

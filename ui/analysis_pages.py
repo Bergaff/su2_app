@@ -334,7 +334,11 @@ def build_specials_page(on_polar=None, on_report=None, on_csv=None,
     f2 = QFormLayout(gb2)
     w["template"] = QComboBox(); w["template"].addItems(list(TEMPLATES))
     w["project_name"] = QLineEdit("Без имени")
-    w["btn_report"] = QPushButton("Сохранить отчёт как… (HTML / TXT)")
+    w["btn_report"] = QPushButton("Отчёт… (HTML / Word / PDF / TXT)")
+    w["btn_report"].setToolTip(
+        "Диалог предложит формат (HTML, Word, PDF, TXT), разделы и "
+        "рисунки: поляра, ход расчёта, снимок окна, карты давления Cp и "
+        "скорости.")
     w["btn_csv"] = QPushButton("Выгрузить поляру в CSV")
     if on_report:
         w["btn_report"].clicked.connect(on_report)
