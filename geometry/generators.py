@@ -253,7 +253,8 @@ generate_vtail_support = create_vtail_support
 
 def generate_wing_mesh(span, chord_root, chord_tip, sweep_deg, twist_deg,
                        naca_code, pos_x, pos_y, pos_z,
-                       kink_pos_ratio=None, chord_kink=None, sweep_outer_deg=None):
+                       kink_pos_ratio=None, chord_kink=None, sweep_outer_deg=None,
+                       min_te_thickness=0.0):
     """Параметрическая поверхность крыла (две консоли) с опциональным изломом.
     Возвращает (mesh, sweep_offset_total[x-сдвиг ПК концевого сечения])."""
     half_span = span / 2.0
@@ -287,7 +288,8 @@ def generate_wing_mesh(span, chord_root, chord_tip, sweep_deg, twist_deg,
     # он общий для обеих консолей, и крышка в корне не нужна вовсе.
     sec_pts = []
     for eta, chord, x_le, tw in stations:
-        rx, rz = generate_naca4_section(chord, naca_code, twist=tw)
+        rx, rz = generate_naca4_section(chord, naca_code, twist=tw,
+                                        min_te_thickness=min_te_thickness)
         yL = -eta * half_span + pos_y * 0
         yR = +eta * half_span
         left = [[x_le + rx[i] + pos_x, yL, pos_z + rz[i]] for i in range(len(rx))]

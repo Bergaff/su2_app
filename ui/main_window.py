@@ -1421,8 +1421,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.flap_span_ratio.setToolTip("Конец панели в долях полуразмаха. Начало на 0,05.")
         self.flap_chord_ratio = QDoubleSpinBox(); self.flap_chord_ratio.setRange(0.1, 0.4); self.flap_chord_ratio.setValue(0.25); self.flap_chord_ratio.setEnabled(False)
         self.flap_chord_ratio.setToolTip("Расстояние от задней кромки до оси в долях корневой хорды.")
-        self.flap_hinge_depth = QDoubleSpinBox(); self.flap_hinge_depth.setRange(0.01, 0.5); self.flap_hinge_depth.setValue(0.12); self.flap_hinge_depth.setEnabled(False)
-        self.flap_hinge_depth.setToolTip("Генератор не использует это поле.")
+        self.flap_hinge_depth = QDoubleSpinBox(); self.flap_hinge_depth.setRange(0, 1); self.flap_hinge_depth.setSingleStep(0.05); self.flap_hinge_depth.setValue(0.5); self.flap_hinge_depth.setEnabled(False)
+        self.flap_hinge_depth.setToolTip("Ось по толщине носка закрылка: 0 — низ, 1 — верх.")
         self.flap_slide = QDoubleSpinBox(); self.flap_slide.setRange(0.0, 0.3); self.flap_slide.setValue(0.06); self.flap_slide.setEnabled(False)
         self.flap_slide.setToolTip("Выдвижение закрылка типа Фаулер назад (доля хорды).")
         self.flap_help = device_help(flap_lay, self.flap_enabled)
@@ -1430,9 +1430,20 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         flap_lay.addRow("Угол отклонения:", self.flap_deflection)
         flap_lay.addRow("Конец по полуразмаху:", self.flap_span_ratio)
         flap_lay.addRow("Ось от задней кромки:", self.flap_chord_ratio)
-        flap_lay.addRow("Глубина оси вращения:", self.flap_hinge_depth)
+        self.flap_kind = QComboBox(); self.flap_kind.addItem("Простой отклоняемый", "plain"); self.flap_kind.addItem("Щелевой (сдвиг + поворот)", "slotted")
+        self.flap_kind.setEnabled(False)
+        self.flap_kind.currentIndexChanged.connect(lambda: self.flap_slide.setEnabled(
+            self.flap_enabled.isChecked() and self.flap_kind.currentData() == "slotted"))
+        self.flap_gap = QDoubleSpinBox(); self.flap_gap.setRange(0.001, 0.1); self.flap_gap.setDecimals(4); self.flap_gap.setSingleStep(0.001); self.flap_gap.setValue(0.005); self.flap_gap.setSuffix(" м")
+        self.flap_radius = QDoubleSpinBox(); self.flap_radius.setRange(0, 0.02); self.flap_radius.setDecimals(4); self.flap_radius.setSingleStep(0.0005); self.flap_radius.setValue(0.001); self.flap_radius.setSuffix(" м")
+        self.w_te_min = QDoubleSpinBox(); self.w_te_min.setRange(0, 0.05); self.w_te_min.setDecimals(4); self.w_te_min.setSingleStep(0.001); self.w_te_min.setValue(0.002); self.w_te_min.setSuffix(" м")
+        flap_lay.addRow("Тип закрылка:", self.flap_kind)
+        flap_lay.addRow("Ось по толщине носка (0…1):", self.flap_hinge_depth)
+        flap_lay.addRow("Щель (м):", self.flap_gap)
+        flap_lay.addRow("Радиус кромки (м):", self.flap_radius)
+        flap_lay.addRow("Мин. толщина задней кромки крыла (м):", self.w_te_min)
         flap_lay.addRow("Сдвиг назад (доля):", self.flap_slide)
-        flap_lay.addRow(hint("Хорда панели фиксирована на 30% корневой хорды. Глубина оси не используется."))
+        flap_lay.addRow(hint("Крыло разрезается по заданной хорде: закрылок занимает его заднюю часть. Проверяйте щель и итоговую сетку для каждого положения."))
         self.flap_enabled.stateChanged.connect(lambda checked: self._toggle_flap_controls(checked))
         lay6.addWidget(flap_group)
         slat_group = QGroupBox("Предкрылки")
@@ -3512,6 +3523,15 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                  "visible": b.get("visible", True)}
                 for b in self.bodies
             ],
+            "flap_geometry": {
+                "enabled": self.flap_enabled.isChecked(),
+                "kind": self.flap_kind.currentData(),
+                "gap": self.flap_gap.value(), "radius": self.flap_radius.value(),
+                "min_te": self.w_te_min.value(), "angle": self.flap_deflection.value(),
+                "span_end": self.flap_span_ratio.value(),
+                "chord": self.flap_chord_ratio.value(),
+                "hinge": self.flap_hinge_depth.value(), "slide": self.flap_slide.value(),
+            },
             "wing_box_params": {
                 "cx": self.wbox_cx.value(), "cy": self.wbox_cy.value(),
                 "cz": self.wbox_cz.value(), "lx": self.wbox_lx.value(),
@@ -3695,6 +3715,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     self.next_body_id += 1
                 except Exception as e:
                     self.log_text.append(f"Внимание: Не загружено {item.get('name')}: {e}")
+        flap_data = data.get("flap_geometry", {})
+        if flap_data:
+            self.flap_kind.setCurrentIndex(max(0, self.flap_kind.findData(flap_data.get("kind", "plain"))))
+            for attr, key in (("flap_gap", "gap"), ("flap_radius", "radius"),
+                              ("w_te_min", "min_te"), ("flap_deflection", "angle"),
+                              ("flap_span_ratio", "span_end"), ("flap_chord_ratio", "chord"),
+                              ("flap_hinge_depth", "hinge"), ("flap_slide", "slide")):
+                if key in flap_data:
+                    getattr(self, attr).setValue(float(flap_data[key]))
+            self.flap_enabled.setChecked(bool(flap_data.get("enabled", False)))
         wbp = data.get("wing_box_params", {})
         if wbp:
             self.wbox_cx.setValue(wbp.get("cx", 2.5))
@@ -5237,22 +5267,43 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                       silent=False, flap_deflection=0.0):
         try:
             old_materials = {b["role"]: b.get("material") for b in self.bodies if b.get("wing_generated")}
-            for b in self.bodies:
-                if b["role"] in ("wing", "flap", "slat") and b.get("actor"):
-                    self.plotter.remove_actor(b["actor"])
-            self.bodies = [b for b in self.bodies
-                           if b["role"] not in ("wing", "flap", "slat")]
             span, chord_root, chord_tip, pos_x, pos_y, pos_z = \
                 self._resolve_wing_params_from_box(span, chord_root, chord_tip)
             kink_pos_ratio = self.w_kink_pos.value() if self.chk_kink.isChecked() else None
             chord_kink = self.w_chord_kink.value() if self.chk_kink.isChecked() else None
             sweep_outer_deg = self.w_sweep_outer.value() if self.chk_kink.isChecked() else None
-            wing_mesh, sweep_offset = generate_wing_mesh(
-                span=span, chord_root=chord_root, chord_tip=chord_tip,
-                sweep_deg=self.w_sweep.value(), twist_deg=self.w_twist.value(),
-                naca_code=self.w_naca.text(), pos_x=pos_x, pos_y=pos_y, pos_z=pos_z,
-                kink_pos_ratio=kink_pos_ratio, chord_kink=chord_kink,
-                sweep_outer_deg=sweep_outer_deg)
+            if self.flap_enabled.isChecked():
+                from geometry.flap_system import generate_split_wing
+                if self.slat_enabled.isChecked():
+                    raise ValueError("Одновременный параметрический разрез под закрылок и предкрылок пока не поддерживается. Отключите предкрылок.")
+                wing_mesh, flap_parts = generate_split_wing(
+                    span, chord_root, chord_tip, self.w_sweep.value(),
+                    self.w_twist.value(), self.w_naca.text(), pos_x, pos_y, pos_z,
+                    end=self.flap_span_ratio.value(),
+                    flap_chord=self.flap_chord_ratio.value(),
+                    gap=self.flap_gap.value(), radius=self.flap_radius.value(),
+                    min_te=self.w_te_min.value(),
+                    deflection=self.flap_deflection.value(),
+                    slide=self.flap_slide.value() if self.flap_kind.currentData() == "slotted" else 0,
+                    kind=self.flap_kind.currentData(),
+                    hinge_depth=self.flap_hinge_depth.value(),
+                    kink=kink_pos_ratio, kink_chord=chord_kink,
+                    sweep_outer=sweep_outer_deg)
+                sweep_offset = span/2 * math.tan(math.radians(self.w_sweep.value()))
+            else:
+                wing_mesh, sweep_offset = generate_wing_mesh(
+                    span=span, chord_root=chord_root, chord_tip=chord_tip,
+                    sweep_deg=self.w_sweep.value(), twist_deg=self.w_twist.value(),
+                    naca_code=self.w_naca.text(), pos_x=pos_x, pos_y=pos_y, pos_z=pos_z,
+                    kink_pos_ratio=kink_pos_ratio, chord_kink=chord_kink,
+                    sweep_outer_deg=sweep_outer_deg, min_te_thickness=self.w_te_min.value())
+            # Генерация/проверка новых тел закончена. Старые удаляем лишь
+            # после успешной проверки, чтобы ошибка зазора не уничтожила проект.
+            for b in self.bodies:
+                if b["role"] in ("wing", "flap", "slat") and b.get("actor"):
+                    self.plotter.remove_actor(b["actor"])
+            self.bodies = [b for b in self.bodies
+                           if b["role"] not in ("wing", "flap", "slat")]
             os.makedirs(WORK_DIR_BASE, exist_ok=True)
             wing_path = os.path.join(WORK_DIR_BASE, "generated_wing.stl")
             wing_mesh.save(wing_path)
@@ -5267,15 +5318,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             })
             self.next_body_id += 1
             if self.flap_enabled.isChecked():
-                flaps_mesh = generate_flaps_mesh(
-                    span=span, chord_root=chord_root, chord_tip=chord_tip,
-                    flap_deflection=self.flap_deflection.value(),
-                    flap_span_ratio=self.flap_span_ratio.value(),
-                    flap_chord_ratio=self.flap_chord_ratio.value(),
-                    pos_x=pos_x, pos_y=pos_y, pos_z=pos_z,
-                    sweep_offset=sweep_offset,
-                    hinge_depth_ratio=self.flap_hinge_depth.value(),
-                    slide_ratio=self.flap_slide.value())
+                from geometry.solid_union import union_to_polydata
+                flaps_mesh = union_to_polydata(flap_parts, log=lambda *_: None)
+                if flaps_mesh is None or flaps_mesh.n_open_edges:
+                    raise ValueError("Не удалось собрать замкнутые закрылки")
                 if flaps_mesh is not None:
                     flaps_path = os.path.join(WORK_DIR_BASE, "generated_flaps.stl")
                     flaps_mesh.save(flaps_path)
@@ -8279,7 +8325,9 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.flap_deflection.setEnabled(checked)
         self.flap_span_ratio.setEnabled(checked)
         self.flap_chord_ratio.setEnabled(checked)
-        self.flap_slide.setEnabled(checked)
+        self.flap_kind.setEnabled(checked)
+        self.flap_hinge_depth.setEnabled(checked)
+        self.flap_slide.setEnabled(checked and self.flap_kind.currentData() == "slotted")
 
     def _toggle_slat_controls(self, checked):
         self.slat_deflection.setEnabled(checked)

@@ -4,7 +4,7 @@ import numpy as np
 
 
 def generate_naca4_section(chord: float, code: str = "0012", twist: float = 0.0,
-                           n: int = 40):
+                           n: int = 40, min_te_thickness: float = 0.0):
     """Сечение NACA 4-значного профиля в плоскости XZ.
     chord — хорда сечения (м), twist — локальная крутка (град, вокруг 25% хорды).
     Возвращает списки (x, z) длиной 2n-1: верх от ЗК к ХВ + низ к ЗК."""
@@ -19,6 +19,13 @@ def generate_naca4_section(chord: float, code: str = "0012", twist: float = 0.0,
     yt = 5.0 * t * (0.2969 * np.sqrt(np.clip(x, 1e-12, None))
                     - 0.1260 * x - 0.3516 * x ** 2
                     + 0.2843 * x ** 3 - 0.1015 * x ** 4)
+    if not 0 <= min_te_thickness < chord * 0.1 or chord <= 0:
+        raise ValueError('Толщина задней кромки должна быть от 0 до 10% хорды')
+    # По умолчанию NACA с коэффициентом -0.1015 имеет конечную ЗК.
+    # Если пользователь требует больше, наращиваем толщину плавно,
+    # не превращая всю заднюю часть профиля в пластину одинаковой толщины.
+    excess = max(0.0, min_te_thickness/chord - 2*float(yt[-1]))
+    yt += 0.5 * excess * x**8
     if p > 0.0:
         yc = np.where(x < p,
                       m / p ** 2 * (2.0 * p * x - x ** 2),
