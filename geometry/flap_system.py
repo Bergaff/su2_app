@@ -116,7 +116,7 @@ def generate_split_wing(span, chord_root, chord_tip, sweep_deg, twist_deg,
     """
     if not (span > 0 and chord_root > 0 and chord_tip > 0 and
             0 <= start < end < 1 and .1 <= flap_chord <= .4 and
-            0 < gap < min(chord_root, chord_tip)*.1 and radius >= 0 and
+            .0005 <= gap < min(chord_root, chord_tip)*.1 and radius >= 0 and
             0 < min_te < min(chord_root, chord_tip)*.05 and
             kind in ('plain', 'slotted') and 0 <= hinge_depth <= 1 and
             0 <= deflection <= 45 and

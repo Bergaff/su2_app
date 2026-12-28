@@ -18,16 +18,26 @@ class FlightPoint:
     altitude: float = 0.0
     target_cl: object = None          # float или None (глобальная)
     target_k: object = None           # float или None (глобальная)
+    speed_m_s: object = None          # None -> общая скорость проекта
+    altitude_m: object = None         # None -> общая высота проекта
+    mass_kg: object = None            # None -> только указанная CL-цель
+    flap_angle: object = None         # None -> угол текущего крыла
+    flap_slide: object = None         # None -> сдвиг текущего крыла
+    flap_kind: object = None          # None -> тип текущего крыла
 
     def to_dict(self):
         return dict(name=self.name, aoa=self.aoa, weight=self.weight,
                     mach=self.mach, altitude=self.altitude,
-                    target_cl=self.target_cl, target_k=self.target_k)
+                    target_cl=self.target_cl, target_k=self.target_k,
+                    speed_m_s=self.speed_m_s, altitude_m=self.altitude_m,
+                    mass_kg=self.mass_kg, flap_angle=self.flap_angle,
+                    flap_slide=self.flap_slide, flap_kind=self.flap_kind)
 
     @staticmethod
     def from_dict(d):
         known = {"name", "aoa", "weight", "mach", "altitude",
-                 "target_cl", "target_k"}
+                 "target_cl", "target_k", "speed_m_s", "altitude_m",
+                 "mass_kg", "flap_angle", "flap_slide", "flap_kind"}
         return FlightPoint(**{k: v for k, v in d.items() if k in known})
 
 

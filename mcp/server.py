@@ -94,6 +94,39 @@ TOOL_REGISTRY = {
                        "и правилам. Долгая операция.",
         "schema": {"type": "object", "properties": {}},
     },
+    "set_wing_geometry": {
+        "description": "Установить размеры параметрического крыла: span, chord_root, chord_tip (м), sweep, twist (град), naca (код). Только параметры; для создания вызовите generate_wing.",
+        "schema": {"type": "object", "properties": {
+            "span": {"type": "number"}, "chord_root": {"type": "number"},
+            "chord_tip": {"type": "number"}, "sweep": {"type": "number"},
+            "twist": {"type": "number"}, "naca": {"type": "string"}}},
+    },
+    "set_flap_geometry": {
+        "description": "Установить закрылок: enabled, kind=plain/slotted, angle (°), slide (доля хорды), span_end (доля полуразмаха), chord (доля хорды), gap/radius/min_te (м), hinge (0..1 по толщине). Затем generate_wing. Для щели проверьте итоговую сетку.",
+        "schema": {"type": "object", "properties": {
+            "enabled": {"type": "boolean"}, "kind": {"type": "string", "enum": ["plain", "slotted"]},
+            "angle": {"type": "number"}, "slide": {"type": "number"},
+            "span_end": {"type": "number"}, "chord": {"type": "number"},
+            "gap": {"type": "number"}, "radius": {"type": "number"},
+            "min_te": {"type": "number"}, "hinge": {"type": "number"}}},
+    },
+    "generate_wing": {
+        "description": "Создать замкнутое крыло с физически вырезанным закрылком и проверками пересечения; сетка/расчёт отдельно через build_mesh/run_solver_point.",
+        "schema": {"type": "object", "properties": {}},
+    },
+    "set_optimization_points": {
+        "description": "Заменить таблицу точек: [{name, aoa, weight, target_cl, target_k, speed_kmh, altitude_m, mass_kg, flap_angle, flap_slide, flap_kind}]. Пропущенные поля наследуют условия проекта. Масса даёт CL_min=mg/(qS); каждое положение закрылка получает свою геометрию и сетку.",
+        "schema": {"type": "object", "properties": {
+            "points": {"type": "array", "items": {"type": "object"}}}, "required": ["points"]},
+    },
+    "get_optimization_points": {
+        "description": "Прочитать точки и физические цели CL для указанных масс и скоростей.",
+        "schema": {"type": "object", "properties": {}},
+    },
+    "get_geometry_report": {
+        "description": "Состояние тел, замкнутость оболочек и проектный зазор механизации; проверка CFD-сетки отдельно.",
+        "schema": {"type": "object", "properties": {}},
+    },
     "get_doe_status": {
         "description": "Статус перебора/оптимизации и строки результатов.",
         "schema": {"type": "object", "properties": {}},

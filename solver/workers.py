@@ -1458,9 +1458,29 @@ class OptimizationWorker(QThread):
     def _evaluate(self, cand: dict) -> dict:
         cl_w = cd_w = w_sum = 0.0
         results = []
+        from optimization.flight_targets import point_physics, required_cl
         for p_i, fp in enumerate(self.flight_points):
             if self._stop:
                 break
+            overrides = {}
+            for key, attr in (("flap_deflection", "flap_angle"),
+                              ("flap_slide", "flap_slide"),
+                              ("flap_kind", "flap_kind")):
+                val = getattr(fp, attr, None)
+                if val is not None:
+                    overrides[key] = val
+            if overrides:
+                # Отдельная геометрия и отдельная сетка для каждого
+                # положения. Нельзя просто поменять угол в config.cfg.
+                self.update_geometry_signal.emit(dict(cand, **overrides))
+                if not self._wait_geometry():
+                    self.log_signal.emit('Перестройка состояния механизации прервана')
+                    return {"ok": False, "results": results}
+            try:
+                phys = point_physics(self.physics, fp)
+            except ValueError as exc:
+                self.log_signal.emit(f"Недопустимая точка {fp.name}: {exc}")
+                return {"ok": False, "results": results}
             # Уникальная папка на кандидата/точку: id()%1000 давал
             # коллизии (разные кандидаты — одна папка в пределах сессии).
             case_dir = os.path.join(
@@ -1479,9 +1499,9 @@ class OptimizationWorker(QThread):
                 # (как и в основном прогоне через write_case_config), иначе
                 # оптимизация получает тот же завышенный Cd сжимаемого EULER.
                 solver_eff = low_mach_incompressible_solver(
-                    self.solver, self.physics.get("mach"))
+                    self.solver, phys.get("mach"))
                 text = build_su2_config(
-                    fp.aoa, self.physics, solver_eff, self.ref_data,
+                    fp.aoa, phys, solver_eff, self.ref_data,
                     mesh_quality=getattr(self, "mesh_quality", None),
                     use_symmetry=bool(planes),
                     symmetry_planes=planes,
@@ -1491,6 +1511,7 @@ class OptimizationWorker(QThread):
                     f.write(text)
             except Exception as e:
                 self.log_signal.emit(f"Внимание: Кейс оптимизации: {e}")
+                results.append({"error": True, "error_msg": str(e)})
                 continue
             # === ПАТЧ: пробрасываем compute_device/gpu_percent в оценку ===
             compute_device = getattr(self, "compute_device", "cpu")
@@ -1500,6 +1521,16 @@ class OptimizationWorker(QThread):
                                gpu_percent=gpu_percent)
             # =============================================================
             res = worker.run(fp.aoa)
+            res['speed'] = phys['speed']
+            res['altitude'] = phys['altitude']
+            res['mach'] = phys['mach']
+            mass = getattr(fp, 'mass_kg', None)
+            if mass is not None:
+                area = .5*(cand['chord_root']+cand['chord_tip'])*cand['span']
+                res['required_cl'] = required_cl(mass, phys, area)
+                self.log_signal.emit(f"{fp.name}: V={phys['speed']:.1f} м/с, "
+                                     f"q={.5*phys['rho']*phys['speed']**2:.0f} Па, "
+                                     f"CL для L=mg: {res['required_cl']:.3f}")
             results.append(res)
             if not res.get("error") and res.get("converged") is not False:
                 w = getattr(fp, "weight", 1.0)
@@ -1515,7 +1546,8 @@ class OptimizationWorker(QThread):
             ok_p = (not res.get("error")) and res.get("converged") is not False
             per_point.append({
                 "name": getattr(fp, "name", ""), "aoa": getattr(fp, "aoa", 0.0),
-                "ok": ok_p,
+                "ok": ok_p, "speed": res.get('speed'),
+                "required_cl": res.get('required_cl'),
                 "cl": float(res.get("cl", 0.0)) if ok_p else 0.0,
                 "cd": float(res.get("cd", 0.0)) if ok_p else 1e-9,
                 "k": (float(res.get("cl", 0.0)) / max(float(res.get("cd", 1e-9)), 1e-9))
@@ -1592,6 +1624,14 @@ class OptimizationWorker(QThread):
                     cl_t = getattr(fp, "target_cl", None)
                     if cl_t is None:
                         cl_t = self.target_cl
+                    if pp.get('required_cl') is not None:
+                        # Нагрузка — нижний порог CL, а не пожелание.
+                        if pp['cl'] < pp['required_cl']:
+                            hard_block = True
+                            reason = (f"недостаточная подъёмная сила в точке "
+                                      f"{fp.name}: CL {pp['cl']:.3f} < "
+                                      f"{pp['required_cl']:.3f}")
+                        cl_t = max(float(cl_t), pp['required_cl'])
                     k_t = getattr(fp, "target_k", None)
                     if k_t is None:
                         k_t = self.target_k
@@ -1608,7 +1648,9 @@ class OptimizationWorker(QThread):
                 self.log_signal.emit(
                     f"  кандидат #{it + 1}: Cl={ev['cl_weighted']:.4f}, "
                     f"K={ev['k_weighted']:.2f}, штраф={penalty:.3f}, score={score:.3f}")
-                if score > best_score:
+                if hard_block:
+                    self.log_signal.emit(f"  кандидат #{it + 1} отклонён: {reason}")
+                elif score > best_score:
                     best_score = score
                     best = dict(cand)
                     best["cl_weighted"] = ev["cl_weighted"]

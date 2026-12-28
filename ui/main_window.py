@@ -1890,14 +1890,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         lay10.addWidget(self.btn_start_opt)
         mp_group = QGroupBox("Многоточечная оптимизация")
         mp_lay = QVBoxLayout(mp_group)
-        self.points_table = QTableWidget(0, 5)
+        self.points_table = QTableWidget(0, 11)
         self.points_table.setHorizontalHeaderLabels(
-            ["Режим", "AoA °", "Вес", "CL цель", "K цель"])
+            ["Режим", "AoA °", "Вес", "CL цель", "K цель",
+             "V км/ч", "Высота м", "Масса кг", "Закрылок °",
+             "Сдвиг (хорда)", "Тип закрылка"])
+        self.points_table.setToolTip(
+            "Пустые V/высота/положение = условия проекта. Масса задаёт "
+            "минимальный CL для L=mg; каждое положение получает свою сетку.")
         self.points_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeToContents)
-        self.points_table.setToolTip(
-            "Цели фазы полёта для оптимизации: «на крейсере K≈20, на "
-            "посадке CL≈1.2». Пусто — берутся глобальные цели ниже.")
+
         # Таблица растёт ВНИЗ при добавлении точек, а не прячется в
         # прокрутку фиксированной высоты.
         self.points_table.setSizeAdjustPolicy(
@@ -3504,11 +3507,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         if hasattr(self, 'points_table'):
             for row in range(self.points_table.rowCount()):
                 try:
-                    opt_points.append({
-                        "name": self.points_table.item(row, 0).text(),
-                        "aoa": float(self.points_table.item(row, 1).text()),
-                        "weight": float(self.points_table.item(row, 2).text()),
-                    })
+                    opt_points.append(self._get_opt_points()[row].to_dict())
                 except Exception:
                     pass
         data = {
@@ -3750,6 +3749,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.points_table.setItem(row, 0, QTableWidgetItem(pt.get("name", "")))
                 self.points_table.setItem(row, 1, QTableWidgetItem(f"{pt.get('aoa', 3.0):.2f}"))
                 self.points_table.setItem(row, 2, QTableWidgetItem(f"{pt.get('weight', 1.0):.2f}"))
+                for col, key, scale in ((3, "target_cl", 1), (4, "target_k", 1),
+                                        (5, "speed_m_s", 3.6), (6, "altitude_m", 1),
+                                        (7, "mass_kg", 1), (8, "flap_angle", 1),
+                                        (9, "flap_slide", 1)):
+                    val = pt.get(key)
+                    if val is not None:
+                        self.points_table.setItem(row, col, QTableWidgetItem(f"{float(val)*scale:g}"))
+                if pt.get("flap_kind"):
+                    self.points_table.setItem(row, 10, QTableWidgetItem(pt["flap_kind"]))
+            self._fit_points_table_height()
         # Таблица DOE (перебор вариантов)
         if hasattr(self, 'doe_table'):
             self.doe_table.setRowCount(0)
@@ -6877,6 +6886,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return
         ref_data = self.calculate_reference_data()
         flight_points = self._get_opt_points()
+        if any(p.flap_angle is not None or p.flap_slide is not None or p.flap_kind is not None
+               for p in flight_points) and not self.flap_enabled.isChecked():
+            self.log_text.append("Внимание: сначала включите закрылок и сгенерируйте крыло.")
+            return
         self.btn_start_opt.setEnabled(False)
         self.invalidate_mesh("запущен подбор крыла")
         self.btn_start_doe.setEnabled(False)
@@ -6939,6 +6952,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.flap_slide.setValue(cand['flap_slide'])
         if 'flap_hinge_depth' in cand:
             self.flap_hinge_depth.setValue(cand['flap_hinge_depth'])
+        if 'flap_kind' in cand:
+            idx = self.flap_kind.findData(cand['flap_kind'])
+            if idx < 0:
+                raise ValueError('Неизвестный тип закрылка')
+            self.flap_kind.setCurrentIndex(idx)
         if 'slat_deflection' in cand:
             self.slat_deflection.setValue(cand['slat_deflection'])
         if 'slat_slide' in cand:
@@ -8258,6 +8276,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         form.addRow("Вес (важность):", weight_spin)
         form.addRow("Цель CL фазы:", cl_spin)
         form.addRow("Цель K фазы:", k_spin)
+        form.addRow(QLabel("Дополнительные поля V (км/ч), высота, масса и "
+                           "механизация редактируются прямо в таблице после добавления."))
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         btns.accepted.connect(dialog.accept)
         btns.rejected.connect(dialog.reject)
@@ -8294,7 +8314,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 weight = float(wt) if wt else 1.0
                 points.append(FlightPoint(name=name, aoa=aoa, weight=weight,
                                           target_cl=_cell_float(row, 3),
-                                          target_k=_cell_float(row, 4)))
+                                          target_k=_cell_float(row, 4),
+                                          speed_m_s=(_cell_float(row, 5)/3.6 if _cell_float(row, 5) is not None else None),
+                                          altitude_m=_cell_float(row, 6),
+                                          mass_kg=_cell_float(row, 7),
+                                          flap_angle=_cell_float(row, 8),
+                                          flap_slide=_cell_float(row, 9),
+                                          flap_kind=(self.points_table.item(row, 10).text().strip() if self.points_table.item(row, 10) and self.points_table.item(row, 10).text().strip() else None)))
             except Exception:
                 continue
         if not points:
@@ -9096,7 +9122,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     # =============================================================
     # MCP: инструменты для внешних ИИ-агентов
     # =============================================================
-    def _mcp_get_status(args):
+    def _mcp_get_status(self, args):
         mesh_ok = bool(getattr(self, "_last_mesh_ok", False))
         try:
             mesh_ok = mesh_ok or os.path.isfile(MESH_FILE)
@@ -9129,13 +9155,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                                     and self.rule_set.rules or []),
                 "app_version": "4.x", "mcp": "1.0"}
 
-    def _mcp_list_results(args):
+    def _mcp_list_results(self, args):
         rows = self._results_rows()
         out = [{k: r.get(k) for k in
                 ("aoa", "cl", "cd", "cm", "k", "converged")} for r in rows]
         return {"count": len(out), "rows": out}
 
-    def _mcp_get_log_tail(args):
+    def _mcp_get_log_tail(self, args):
         try:
             n = max(1, min(int((args or {}).get("n", 40)), 500))
         except Exception:
@@ -9144,7 +9170,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         lines = text.split("\n")[-n:]
         return {"lines": lines}
 
-    def _mcp_set_flight_conditions(args):
+    def _mcp_set_flight_conditions(self, args):
         changed = []
         def _set(spin, key, label):
             if key in (args or {}) and args[key] is not None:
@@ -9158,7 +9184,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             return {"error": "Не удалось задать условия: %s" % e}
         return {"applied": changed}
 
-    def _mcp_list_design_rules(args):
+    def _mcp_list_design_rules(self, args):
         rules = getattr(self, "rule_set", None)
         if rules is None:
             return {"error": "Набор правил не инициализирован"}
@@ -9171,7 +9197,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                         "enabled": r.enabled})
         return {"count": len(out), "rules": out}
 
-    def _mcp_add_design_rule(args):
+    def _mcp_add_design_rule(self, args):
         rules = getattr(self, "rule_set", None)
         if rules is None:
             return {"error": "Набор правил не инициализирован"}
@@ -9200,7 +9226,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.log_text.append("MCP: добавлено правило: %s" % rule.name)
         return {"added": rule.name}
 
-    def _mcp_remove_design_rule(args):
+    def _mcp_remove_design_rule(self, args):
         rules = getattr(self, "rule_set", None)
         name = str((args or {}).get("name", ""))
         if rules is None or not name:
@@ -9210,7 +9236,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.update_rules_table()
         return {"removed": bool(ok), "name": name}
 
-    def _mcp_check_design_rules(args):
+    def _mcp_check_design_rules(self, args):
         try:
             params = self._collect_current_params()
             rep = self.rule_set.check_all(params)
@@ -9221,7 +9247,146 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         except Exception as e:
             return {"error": "Проверка не удалась: %s" % e}
 
-    def _mcp_build_mesh(args):
+    def _mcp_set_wing_geometry(self, args):
+        mapping = {"span": "w_span", "chord_root": "w_chord_root",
+                   "chord_tip": "w_chord_tip", "sweep": "w_sweep",
+                   "twist": "w_twist"}
+        try:
+            for key, attr in mapping.items():
+                if key in args:
+                    sp = getattr(self, attr)
+                    val = float(args[key])
+                    if not sp.minimum() <= val <= sp.maximum():
+                        raise ValueError(f"{key}: вне диапазона {sp.minimum()}..{sp.maximum()}")
+            if "naca" in args and not __import__('re').fullmatch(r"(?:NACA)?[0-9]{4}", str(args['naca']).upper()):
+                raise ValueError('Нужен четырёхзначный NACA-код')
+            for key, attr in mapping.items():
+                if key in args:
+                    getattr(self, attr).setValue(float(args[key]))
+            if 'naca' in args:
+                self.w_naca.setText(str(args['naca']).upper())
+            self.invalidate_mesh('параметры крыла изменены через MCP')
+            return {'applied': args, 'hint': 'Вызовите generate_wing'}
+        except (TypeError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def _mcp_set_flap_geometry(self, args):
+        mapping = {'angle': 'flap_deflection', 'slide': 'flap_slide',
+                   'span_end': 'flap_span_ratio', 'chord': 'flap_chord_ratio',
+                   'gap': 'flap_gap', 'radius': 'flap_radius',
+                   'min_te': 'w_te_min', 'hinge': 'flap_hinge_depth'}
+        try:
+            if 'kind' in args and self.flap_kind.findData(args['kind']) < 0:
+                raise ValueError('Тип закрылка: plain или slotted')
+            for key, attr in mapping.items():
+                if key in args:
+                    sp = getattr(self, attr)
+                    val = float(args[key])
+                    if not sp.minimum() <= val <= sp.maximum():
+                        raise ValueError(f"{key}: вне диапазона {sp.minimum()}..{sp.maximum()}")
+            if args.get('kind', self.flap_kind.currentData()) == 'plain' and float(args.get('slide', 0)):
+                raise ValueError('У простого закрылка сдвиг 0; выберите kind=slotted')
+            if 'kind' in args:
+                self.flap_kind.setCurrentIndex(self.flap_kind.findData(args['kind']))
+            for key, attr in mapping.items():
+                if key in args:
+                    getattr(self, attr).setValue(float(args[key]))
+            if 'enabled' in args:
+                self.flap_enabled.setChecked(bool(args['enabled']))
+            self.invalidate_mesh('механизация изменена через MCP')
+            return {'applied': args, 'hint': 'Вызовите generate_wing'}
+        except (ValueError, TypeError) as exc:
+            return {'error': str(exc)}
+
+    def _mcp_generate_wing(self, args):
+        try:
+            self.generate_wing_mesh_parametric(self.w_span.value(),
+                self.w_chord_root.value(), self.w_chord_tip.value(), silent=True)
+            self.invalidate_mesh('через MCP сгенерировано крыло')
+            return {'generated': True, 'bodies': [b['role'] for b in self.bodies],
+                    'hint': 'Перед расчётом проверьте щель на итоговой сетке.'}
+        except Exception as exc:
+            return {'generated': False, 'error': str(exc)}
+
+    def _mcp_set_optimization_points(self, args):
+        from optimization.multipoint import FlightPoint
+        points = args.get('points')
+        if not isinstance(points, list) or not points or len(points) > 50:
+            return {'error': 'Ожидается список 1..50 точек'}
+        try:
+            parsed = []
+            for raw in points:
+                if not isinstance(raw, dict):
+                    raise ValueError('Точка должна быть объектом')
+                keys = {'name', 'aoa', 'weight', 'target_cl', 'target_k',
+                        'altitude_m', 'mass_kg', 'flap_angle', 'flap_slide',
+                        'flap_kind'}
+                if set(raw) - keys - {'speed_kmh'}:
+                    raise ValueError(f"Неизвестные поля: {set(raw)-keys-{'speed_kmh'}}")
+                values = {k: raw[k] for k in keys if k in raw}
+                if raw.get('speed_kmh') is not None:
+                    values['speed_m_s'] = float(raw['speed_kmh'])/3.6
+                fp = FlightPoint(**values)
+                if not -15 <= float(fp.aoa) <= 25 or float(fp.weight) <= 0:
+                    raise ValueError('AoA -15..25°, вес >0')
+                from optimization.flight_targets import point_physics
+                point_physics(self.get_physics(), fp)
+                if fp.mass_kg is not None and float(fp.mass_kg) <= 0:
+                    raise ValueError('Масса должна быть положительной')
+                if fp.flap_kind is not None and fp.flap_kind not in ('plain','slotted'):
+                    raise ValueError('Тип закрылка: plain/slotted')
+                if fp.flap_angle is not None and not 0 <= float(fp.flap_angle) <= 45:
+                    raise ValueError('Угол закрылка 0..45°')
+                if fp.flap_slide is not None and not 0 <= float(fp.flap_slide) <= .3:
+                    raise ValueError('Сдвиг 0..0.3 хорды')
+                parsed.append(fp)
+            if any(fp.flap_angle is not None or fp.flap_kind is not None
+                   or fp.flap_slide is not None for fp in parsed) and not self.flap_enabled.isChecked():
+                raise ValueError('Для состояний сначала включите закрылок')
+        except (TypeError, ValueError) as exc:
+            return {'error': str(exc)}
+        self.points_table.setRowCount(0)
+        for fp in parsed:
+            row = self.points_table.rowCount()
+            self.points_table.insertRow(row)
+            for col, value in enumerate((fp.name, fp.aoa, fp.weight,
+                   fp.target_cl, fp.target_k,
+                   fp.speed_m_s*3.6 if fp.speed_m_s is not None else None,
+                   fp.altitude_m, fp.mass_kg, fp.flap_angle, fp.flap_slide,
+                   fp.flap_kind)):
+                if value is not None:
+                    self.points_table.setItem(row, col, QTableWidgetItem(str(value)))
+        self._fit_points_table_height()
+        return {'count': len(parsed)}
+
+    def _mcp_get_optimization_points(self, args):
+        from optimization.flight_targets import point_physics, required_cl
+        area = .5*(self.w_chord_root.value()+self.w_chord_tip.value())*self.w_span.value()
+        out = []
+        for fp in self._get_opt_points():
+            entry = fp.to_dict()
+            if fp.mass_kg is not None:
+                try:
+                    entry['required_cl'] = required_cl(fp.mass_kg,
+                        point_physics(self.get_physics(), fp), area)
+                    entry['wing_area_m2'] = area
+                except ValueError as exc:
+                    entry['error'] = str(exc)
+            out.append(entry)
+        return {'points': out}
+
+    def _mcp_get_geometry_report(self, args):
+        return {'bodies': [{'role': b.get('role'),
+                           'closed': bool(b['mesh'].n_open_edges == 0),
+                           'faces': int(b['mesh'].n_cells)}
+                          for b in self.bodies if b.get('mesh') is not None],
+                'flap_enabled': self.flap_enabled.isChecked(),
+                'design_gap_m': self.flap_gap.value(),
+                'min_te_m': self.w_te_min.value(),
+                'mesh_verified': False,
+                'hint': 'Проектный зазор не доказывает разрешение щели на объёмной сетке.'}
+
+    def _mcp_build_mesh(self, args):
         if getattr(self, "_mesh_worker", None) is not None:
             return {"started": False,
                     "reason": "Построение сетки уже идёт",
@@ -9230,7 +9395,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         return {"started": True, "hint": "опрашивайте get_status "
                 "(mesh_built) и хвост журнала get_log_tail"}
 
-    def _mcp_run_solver_point(args):
+    def _mcp_run_solver_point(self, args):
         aoa = (args or {}).get("aoa")
         if aoa is not None:
             try:
@@ -9246,14 +9411,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 "hint": "опрашивайте get_status (solver_running) и "
                         "list_results после завершения"}
 
-    def _mcp_run_doe_optimization(args):
+    def _mcp_run_doe_optimization(self, args):
         if getattr(self, "opt_worker", None) is not None:
             return {"started": False, "reason": "Оптимизация уже идёт"}
         QTimer.singleShot(0, self.run_doe_optimization)
         return {"started": True,
                 "hint": "строки результатов — get_doe_status"}
 
-    def _mcp_get_doe_status(args):
+    def _mcp_get_doe_status(self, args):
         rows = []
         t = getattr(self, "doe_results", None)
         if t is not None:
@@ -9415,6 +9580,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             "build_mesh": self._mcp_build_mesh,
             "run_solver_point": self._mcp_run_solver_point,
             "run_doe_optimization": self._mcp_run_doe_optimization,
+            "set_wing_geometry": self._mcp_set_wing_geometry,
+            "set_flap_geometry": self._mcp_set_flap_geometry,
+            "generate_wing": self._mcp_generate_wing,
+            "set_optimization_points": self._mcp_set_optimization_points,
+            "get_optimization_points": self._mcp_get_optimization_points,
+            "get_geometry_report": self._mcp_get_geometry_report,
             "get_doe_status": self._mcp_get_doe_status,
         }
 
