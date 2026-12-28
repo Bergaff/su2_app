@@ -22,6 +22,9 @@ class FlapUI(unittest.TestCase):
              patch.object(mw, 'MESH_FILE', str(Path(d)/'mesh.su2')):
             w = mw.MainWindow()
             self.addCleanup(w.close)
+            # До этого MCP методы без self принимали только args, хотя
+            # вызывались как привязанные методы окна.
+            self.assertIn('bodies', w.mcp_handlers()['get_status']({}))
             self.assertNotIn('error', w._mcp_set_wing_geometry({'span': 4,
                 'chord_root': 1, 'chord_tip': .8, 'sweep': 0, 'naca': '0012'}))
             self.assertNotIn('error', w._mcp_set_flap_geometry({'enabled': True,
