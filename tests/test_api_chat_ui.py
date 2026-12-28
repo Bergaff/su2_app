@@ -17,7 +17,8 @@ class ApiChatUI(unittest.TestCase):
         dlg.key_input.setText('private-key')
         dlg.consent.setChecked(True)
         dlg.input.setPlainText('Привет')
-        with patch('ui.api_chat.send_chat',
+        with patch.object(dlg, '_confirm', return_value=True), \
+             patch('ui.api_chat.send_chat',
                    return_value={'role': 'assistant', 'content': 'Здравствуйте!'}):
             dlg._send()
             worker = dlg._worker
@@ -41,7 +42,8 @@ class ApiChatUI(unittest.TestCase):
         dlg = ApiChatDialog(host)
         dlg.key_input.setText('private-key')
         dlg.input.setPlainText('Проанализируй опыт')
-        with patch.object(dlg, '_request') as request:
+        with patch.object(dlg, '_request') as request, \
+             patch.object(dlg, '_confirm', return_value=True):
             dlg._send()
             request.assert_not_called()  # нет согласия на API
             self.assertEqual(len(dlg._history), 1)
@@ -77,6 +79,10 @@ class ApiChatUI(unittest.TestCase):
             self.assertIn('measurements', dlg._history[-1]['content'])
         self.assertNotIn('private-key', str(dlg._history))
         dlg._finish()
+        dlg.provider_input.setCurrentText('OpenAI')
+        self.assertIn('api.openai.com', dlg.endpoint_input.text())
+        self.assertFalse(dlg.consent.isChecked())
+        self.assertEqual(dlg.key_input.text(), '')
         dlg.reject()
         self.assertEqual(dlg.key_input.text(), '')
 

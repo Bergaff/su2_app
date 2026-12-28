@@ -84,11 +84,11 @@ class FlapUI(unittest.TestCase):
                             if a.text() == 'ИИ (MCP)')
             labels = [a.text() for a in mcp_menu.actions()]
             self.assertEqual(labels.count('Подключить ИИ-агента…'), 1)
-            self.assertIn('Чат с DeepSeek API…', labels)
+            self.assertIn('Чат через API…', labels)
             self.assertFalse(any('Запустить сервер' in label for label in labels))
             with patch('ui.api_chat.ApiChatDialog') as chat:
                 next(a for a in mcp_menu.actions()
-                     if a.text() == 'Чат с DeepSeek API…').trigger()
+                     if a.text() == 'Чат через API…').trigger()
                 chat.assert_called_once_with(w)
                 chat.return_value.exec_.assert_called_once()
             with patch.object(w, 'mcp_start_server') as start, \

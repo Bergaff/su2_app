@@ -1850,7 +1850,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         try:
             _mcp_menu = self.menuBar().addMenu("ИИ (MCP)")
             _mcp_menu.addAction("Подключить ИИ-агента…", self.mcp_connect_agent)
-            _mcp_menu.addAction("Чат с DeepSeek API…", self.open_api_chat)
+            _mcp_menu.addAction("Чат через API…", self.open_api_chat)
             _mcp_menu.addAction("Остановить подключение", self.mcp_stop_server)
             _mcp_menu.addAction("Загрузить измерения CSV…",
                                 lambda: self._mcp_load_measurements_csv({}))

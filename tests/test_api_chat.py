@@ -6,7 +6,7 @@ import urllib.error
 from unittest.mock import Mock
 
 from mcp.api_chat import (API_URL, ApiChatError, api_tools, parse_tool_call,
-                          send_chat, tool_result)
+                          send_chat, tool_result, validate_endpoint)
 from mcp.server import TOOL_REGISTRY
 
 
@@ -34,6 +34,42 @@ class ApiChatTests(unittest.TestCase):
                          set(TOOL_REGISTRY))
         self.assertEqual(message['tool_calls'][0]['id'], 'call-1')
         self.assertEqual(len(api_tools()), len(TOOL_REGISTRY))
+
+    def test_custom_https_and_keyless_loopback(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, size):
+                return b'{"choices":[{"message":{"content":"ok"}}]}'
+        opener = Mock()
+        opener.open.return_value = Response()
+        custom = 'https://example.net/v1/chat/completions'
+        self.assertEqual(validate_endpoint(custom), (custom, False))
+        self.assertEqual(send_chat([{'role': 'user', 'content': 'a'}], 'key',
+                                   'model-custom', endpoint=custom,
+                                   opener=opener)['content'], 'ok')
+        self.assertEqual(opener.open.call_args.args[0].full_url, custom)
+        local = 'http://127.0.0.1:11434/v1/chat/completions'
+        send_chat([{'role': 'user', 'content': 'a'}], '', 'local-model',
+                  endpoint=local, opener=opener)
+        self.assertIsNone(opener.open.call_args.args[0].get_header('Authorization'))
+        self.assertEqual(opener.open.call_args.args[0].full_url, local)
+        with self.assertRaises(ApiChatError):
+            send_chat([{'role': 'user', 'content': 'a'}], '',
+                      endpoint=custom, opener=opener)
+        self.assertEqual(opener.open.call_count, 2)
+
+    def test_reject_unsafe_endpoints(self):
+        for url in ('http://example.com/v1/chat/completions',
+                    'http://localhost.evil/v1/chat/completions',
+                    'https://user:pass@example.com/v1/chat/completions',
+                    'https://example.com/v1/chat/completions?key=x',
+                    'https://example.com/v1/models',
+                    'file:///tmp/chat/completions',
+                    'https://example.com/v1/chat/completions#secret',
+                    'https://example.com/v1/chat/completions\nX: x'):
+            with self.subTest(url=url), self.assertRaises(ApiChatError):
+                validate_endpoint(url)
 
     def test_tool_calls_strictly_validated(self):
         good = {'id': 'abc', 'type': 'function',
