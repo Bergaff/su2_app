@@ -1459,6 +1459,9 @@ class OptimizationWorker(QThread):
         cl_w = cd_w = w_sum = 0.0
         results = []
         from optimization.flight_targets import point_physics, required_cl
+        any_state = any(any(getattr(p, attr, None) is not None for attr in
+                            ('flap_angle', 'flap_slide', 'flap_kind'))
+                        for p in self.flight_points)
         for p_i, fp in enumerate(self.flight_points):
             if self._stop:
                 break
@@ -1469,9 +1472,10 @@ class OptimizationWorker(QThread):
                 val = getattr(fp, attr, None)
                 if val is not None:
                     overrides[key] = val
-            if overrides:
-                # Отдельная геометрия и отдельная сетка для каждого
-                # положения. Нельзя просто поменять угол в config.cfg.
+            if any_state:
+                # Даже точка с пустыми полями должна вернуться к БАЗОВОМУ
+                # состоянию, а не наследовать предыдущее положение закрылка.
+                # У каждого положения отдельная геометрия и сетка.
                 self.update_geometry_signal.emit(dict(cand, **overrides))
                 if not self._wait_geometry():
                     self.log_signal.emit('Перестройка состояния механизации прервана')

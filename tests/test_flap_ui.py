@@ -56,11 +56,13 @@ class FlapUI(unittest.TestCase):
             pts = [FlightPoint(name='low', speed_m_s=250/3.6, altitude_m=0,
                                mass_kg=200, flap_angle=20, flap_kind='slotted'),
                    FlightPoint(name='high', speed_m_s=800/3.6, altitude_m=2000,
-                               mass_kg=200, flap_angle=0, flap_kind='plain')]
+                               mass_kg=200, flap_angle=0, flap_kind='plain'),
+                   FlightPoint(name='base', speed_m_s=300/3.6)]
             QApplication.instance() or QApplication([])
             w = workers.OptimizationWorker(target_cl=.5, target_k=15,
                 physics=FlightConditions().to_physics_dict(), solver='EULER',
-                initial_params={'span':4,'chord_root':1,'chord_tip':.8,'sweep':0},
+                initial_params={'span':4,'chord_root':1,'chord_tip':.8,'sweep':0,
+                                'flap_deflection':5, 'flap_kind':'slotted'}, 
                 rule_set=None, flight_points=pts, ref_data=(1, 4, 0, 0, 0),
                 body_markers=['wing', 'flap'])
             w._wait_geometry = lambda *a, **k: True
@@ -76,14 +78,14 @@ class FlapUI(unittest.TestCase):
                  patch.object(workers, 'MESH_FILE', str(mesh)), \
                  patch.object(workers, 'WORK_DIR_BASE', d):
                 out = w._evaluate(w.initial_params)
-            self.assertEqual(states, [20, 0])
+            self.assertEqual(states, [20, 0, 5])
             self.assertTrue(out['ok'])
             self.assertGreater(out['per_point'][0]['required_cl'],
                                out['per_point'][1]['required_cl'])
             dirs = sorted(Path(d).glob('OPT_*_P*'))
-            self.assertEqual(len(dirs), 2)
+            self.assertEqual(len(dirs), 3)
             self.assertEqual([ (folder/'mesh.su2').read_text() for folder in dirs],
-                             ['20', '0'])
+                             ['20', '0', '5'])
             self.assertNotEqual((dirs[0]/'config.cfg').read_text(),
                                 (dirs[1]/'config.cfg').read_text())
 
