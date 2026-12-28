@@ -718,6 +718,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.next_body_id = 0
         self.all_results = []
         self._measurement_rows = []
+        self._run_geometry_ref = None
+        self._run_flap_angle = None
         self.worker = None
         self.sweep_worker = None
         self.opt_worker = None
@@ -1840,6 +1842,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             _act_stop.triggered.connect(self.mcp_stop_server)
             _act_cfg = _mcp_menu.addAction("Как подключить агента…")
             _act_cfg.triggered.connect(self.mcp_show_agent_config)
+            _mcp_menu.addAction("Загрузить измерения CSV…",
+                                lambda: self._mcp_load_measurements_csv({}))
         except Exception as _e:
             try:
                 from app_logging import get_logger
@@ -6361,6 +6365,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     self._cpu_cores_pending
                 )
                 self.session = existing
+                # Для старой сессии не присваиваем геометрию из текущего UI.
+                self._run_geometry_ref = self._run_flap_angle = None
                 self.log_text.append(
                     f"Возобновление сессии: точка "
                     f"{existing.current_index + 1}/{len(existing.aoa_list)}"
@@ -6462,6 +6468,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self._clear_results()
         self.session = CalculationSession(WORK_DIR_BASE)
         self._stale_flow_session = None
+        self._run_geometry_ref = self._geometry_ref()
+        self._run_flap_angle = (self.flap_deflection.value()
+                                if self.flap_enabled.isChecked() and
+                                any(b.get('role') == 'flap' for b in self.bodies)
+                                else None)
         # Запоминаем качество сетки — это влияет на INNER_ITER в config.cfg
         mesh_quality_now = self.combo_mesh_quality.currentText()
         # Гибридный GPU-режим. Если пользователь выбрал «CPU+GPU»,
@@ -6802,6 +6813,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def add_result(self, res, restoring=False):
         if res.get("stopped"):
             return
+        if not restoring:
+            if getattr(self, '_run_geometry_ref', None):
+                res.setdefault('geometry_ref', self._run_geometry_ref)
+            if getattr(self, '_run_flap_angle', None) is not None:
+                res.setdefault('flap_angle', self._run_flap_angle)
         self.all_results.append(dict(res))
         # Оценка времени до конца серии: среднее на точку × оставшиеся
         try:
@@ -9482,6 +9498,20 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             out.append(entry)
         return {'points': out}
 
+    def _geometry_ref(self):
+        """Отпечаток видимых STL-поверхностей, а не текущих полей полёта."""
+        import hashlib
+        digest = hashlib.sha256()
+        bodies = sorted((b for b in self.bodies if b.get('visible', True)
+                         and b.get('mesh') is not None),
+                        key=lambda b: (str(b.get('role')), str(b.get('name'))))
+        for body in bodies:
+            digest.update(str(body.get('role')).encode('utf-8'))
+            mesh = body['mesh']
+            digest.update(np.asarray(mesh.points, dtype=np.float32).tobytes())
+            digest.update(np.asarray(mesh.faces, dtype=np.int64).tobytes())
+        return digest.hexdigest()[:20] if bodies else None
+
     def _mcp_get_geometry_report(self, args):
         from scipy.spatial import cKDTree
         wings = [b['mesh'] for b in self.bodies if b.get('role') == 'wing' and b.get('mesh') is not None]
@@ -9489,7 +9519,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         sampled_gap = None
         if wings and flaps:
             sampled_gap = float(cKDTree(wings[0].points).query(flaps[0].points)[0].min())
-        return {'sampled_vertex_gap_m': sampled_gap,
+        return {'geometry_ref': self._geometry_ref(),
+                'sampled_vertex_gap_m': sampled_gap,
                 'sampled_gap_note': 'Расстояние между вершинами НЕ доказывает минимальный зазор между гранями или сохранность щели в сетке.',
                 'bodies': [{'role': b.get('role'),
                            'closed': bool(b['mesh'].n_open_edges == 0),
@@ -9587,25 +9618,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         """
         tcp = getattr(self, "_mcp_tcp", None)
         port = int(tcp.port if tcp else 8765)
-        # Путь к мосту: в исходниках — <проект>/mcp/bridge.py; в exe-
-        # сборке — _internal/mcp/bridge.py (копируется build_exe).
         root = (os.path.dirname(sys.executable)
                 if getattr(sys, "frozen", False)
-                else os.path.dirname(os.path.dirname(
-                    os.path.abspath(__file__))))
-        bridge = os.path.join(root, "mcp", "bridge.py")
-        if not os.path.isfile(bridge) and getattr(sys, "frozen", False):
-            internal = os.path.join(root, "_internal", "mcp", "bridge.py")
-            if os.path.isfile(internal):
-                bridge = internal
-        cfg = {
-            "mcpServers": {
-                "aeroopt": {
-                    "command": "python",
-                    "args": [bridge, "--port", str(port)],
-                }
-            }
-        }
+                else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from mcp.connection import agent_config, probe_local_mcp
+        try:
+            cfg, install_note = agent_config(
+                root, port, frozen=bool(getattr(sys, "frozen", False)),
+                python=sys.executable)
+        except FileNotFoundError as exc:
+            QMessageBox.warning(self, "MCP", str(exc))
+            return
         cfg_text = json.dumps(cfg, ensure_ascii=False, indent=2)
 
         from PyQt5.QtWidgets import (QDialog, QDialogButtonBox,
@@ -9617,22 +9640,20 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         dlg.setMinimumSize(640, 480)
         lay = QVBoxLayout(dlg)
         steps = QLabel(
-            "Сервер работает: 127.0.0.1:%d (инструментов: %d).\n\n"
-            "1. На машине, где запущен агент, нужен Python 3.9+ (мост "
-            "mcp/bridge.py — один файл, без библиотек).\n"
-            "2. Сохраните конфиг кнопкой ниже или скопируйте его.\n"
-            "3. Claude Desktop: Settings → Developer → Edit Config — "
-            "вставьте секцию в claude_desktop_config.json и "
-            "перезапустите приложение.\n"
-            "   DeepSeek/Cline и другие MCP-клиенты: тот же JSON в их "
-            "настройках MCP-серверов («импорт файла» = указать "
-            "сохранённый файл).\n"
-            "4. В агенте спросите: «Какие инструменты AeroOpt доступны?» "
-            "— список придёт из программы. Дальше агент сам задаст "
-            "правила по вашему разговору и запустит прогоны."
-            % (port, len(TOOL_REGISTRY)))
+            "Адрес только на этом ПК: 127.0.0.1:%d · инструментов %d.\n"
+            "%s\n\n"
+            "1. Запустите сервер в меню «ИИ (MCP)» и нажмите «Проверить связь».\n"
+            "2. Скопируйте JSON ниже в настройки MCP-клиента или сохраните "
+            "конфиг в файл для импорта. Не все клиенты умеют импортировать "
+            "целый файл: иногда нужна вставка секции mcpServers.\n"
+            "3. Перезапустите клиент и спросите: «Какие инструменты AeroOpt доступны?»\n"
+            "Тест связи проверяет только локальный сервер, не настройки конкретного клиента."
+            % (port, len(TOOL_REGISTRY), install_note))
         steps.setWordWrap(True)
         lay.addWidget(steps)
+        connection_status = QLabel("Связь не проверена")
+        connection_status.setWordWrap(True)
+        lay.addWidget(connection_status)
         edit = QPlainTextEdit()
         edit.setPlainText(cfg_text)
         edit.setReadOnly(True)
@@ -9642,9 +9663,11 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_save = QPushButton("Сохранить конфиг в файл…")
         btn_copy = QPushButton("Копировать")
         btn_open = QPushButton("Открыть папку моста")
+        btn_check = QPushButton("Проверить связь")
         btn_row.addWidget(btn_save)
         btn_row.addWidget(btn_copy)
         btn_row.addWidget(btn_open)
+        btn_row.addWidget(btn_check)
         btn_row.addStretch(1)
         lay.addLayout(btn_row)
 
@@ -9674,11 +9697,20 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             from PyQt5.QtCore import QUrl
             from PyQt5.QtGui import QDesktopServices
             QDesktopServices.openUrl(
-                QUrl.fromLocalFile(os.path.dirname(bridge)))
+                QUrl.fromLocalFile(os.path.dirname(cfg["mcpServers"]["aeroopt"]["command"]
+                    if getattr(sys, "frozen", False) and
+                    os.path.isfile(cfg["mcpServers"]["aeroopt"]["command"])
+                    else cfg["mcpServers"]["aeroopt"]["args"][0])))
+
+        def _check():
+            ok, message = probe_local_mcp(port)
+            connection_status.setText(("Готово: " if ok else "Ошибка: ") + message)
+            self.log_text.append("MCP: " + message)
 
         btn_save.clicked.connect(_save)
         btn_copy.clicked.connect(_copy)
         btn_open.clicked.connect(_open_folder)
+        btn_check.clicked.connect(_check)
         dlg.exec_()
 
     def mcp_handlers(self):

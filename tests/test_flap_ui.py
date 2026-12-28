@@ -35,6 +35,7 @@ class FlapUI(unittest.TestCase):
             report = w._mcp_get_geometry_report({})
             self.assertIn('flap', [b['role'] for b in report['bodies']])
             self.assertTrue(all(b['closed'] for b in report['bodies']))
+            self.assertTrue(report['geometry_ref'])
             points = [{'name': 'Посадка', 'aoa': 8, 'speed_kmh': 250,
                        'mass_kg': 500, 'flap_angle': 20,
                        'flap_kind': 'slotted', 'flap_slide': .06},
@@ -47,6 +48,35 @@ class FlapUI(unittest.TestCase):
             self.assertGreater(saved[0]['required_cl'], saved[1]['required_cl'])
             self.assertEqual(w._get_opt_points()[1].flap_kind, 'plain')
             self.assertEqual(w._project_data()['flap_geometry']['kind'], 'slotted')
+            w.project_saved = True
+
+    def test_mcp_compare_user_selected_measurements(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as d, \
+             patch.object(mw, 'QtInteractor', return_value=Mock(interactor=QWidget())), \
+             patch.object(mw, '_LICENSE_AVAILABLE', False), \
+             patch.object(mw.MainWindow, '_check_pending_session'), \
+             patch.object(mw.MainWindow, '_check_first_launch'), \
+             patch.object(mw, 'WORK_DIR_BASE', d), \
+             patch.object(mw, 'MESH_FILE', str(Path(d)/'mesh.su2')):
+            w = mw.MainWindow()
+            self.addCleanup(w.close)
+            w.all_results = [dict(aoa=4, speed=250/3.6, altitude=0,
+                                  cl=.54, cd=.03, converged=True, error=False,
+                                  geometry_ref='test-wing')]
+            csv = Path(d)/'wind_tunnel.csv'
+            csv.write_text('aoa,speed_kmh,altitude_m,cl,uncertainty_cl\n4,250,0,0.5,0.02\n')
+            with patch.object(mw.QFileDialog, 'getOpenFileName',
+                              return_value=(str(csv), 'CSV')):
+                loaded = w.mcp_handlers()['load_measurements_csv']({})
+            self.assertTrue(loaded['loaded'], loaded)
+            report = w.mcp_handlers()['compare_measurements']({})
+            self.assertEqual(report['matched_converged'], 1)
+            self.assertAlmostEqual(report['summary']['cl']['bias'], .04)
+            self.assertEqual(w.mcp_handlers()['get_measurements']({})['count'], 1)
+            self.assertEqual(w.mcp_handlers()['list_results']({})['rows'][0]['speed'],
+                             250/3.6)
+            self.assertEqual(len(w._project_data()['measurements']), 1)
             w.project_saved = True
 
     def test_each_state_has_own_mesh_and_speed_config(self):

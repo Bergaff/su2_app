@@ -8,6 +8,20 @@ import time
 
 APP_EXE = "AeroOpt.exe"
 
+
+def bridge_build_command(project_root):
+    """Отдельный консольный stdio-мост: GUI --windowed не имеет stdout.
+
+    Вспомогательный exe использует только stdlib и запускается MCP-клиентом
+    напрямую, без установки Python на машине пользователя.
+    """
+    return [sys.executable, "-m", "PyInstaller", "--onefile", "--console",
+            "--name=AeroOptMCP", "--clean", "--noconfirm",
+            "--distpath=" + os.path.join(project_root, "dist", "AeroOpt"),
+            "--workpath=" + os.path.join(project_root, "build", "mcp-bridge"),
+            "--specpath=" + os.path.join(project_root, "build", "mcp-bridge"),
+            os.path.join(project_root, "mcp", "bridge.py")]
+
 def _running_pids(image=APP_EXE):
     """PID процессов с таким именем (пусто, если tasklist недоступен)."""
     if sys.platform != "win32":
@@ -397,6 +411,22 @@ def build():
         raise SystemExit(1)
 
     if proc.returncode == 0:
+        bridge_cmd = bridge_build_command(project_root)
+        bridge_proc = subprocess.run(
+            bridge_cmd, cwd=project_root, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace")
+        with open(log_path, "a", encoding="utf-8", errors="replace") as logf:
+            logf.write("\nMCP bridge: " + " ".join(bridge_cmd) + "\n")
+            logf.write(bridge_proc.stdout or "")
+        bridge_exe = os.path.join(project_root, "dist", "AeroOpt",
+                                  "AeroOptMCP.exe" if sys.platform == "win32" else "AeroOptMCP")
+        if bridge_proc.returncode != 0 or not os.path.isfile(bridge_exe):
+            print("Ошибка: MCP-мост не собран. Основной exe создан, но "
+                  "подключение без Python недоступно. Подробности в build_log.txt.")
+            print((bridge_proc.stdout or "")[-3000:])
+            raise SystemExit(1)
+        print("Готово: консольный MCP-мост без Python: " + bridge_exe)
         print("\n" + "=" * 60)
         print("СБОРКА УСПЕШНО ЗАВЕРШЕНА!")
         print("   Результат: " + exe_path)

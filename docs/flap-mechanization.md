@@ -14,7 +14,7 @@
 
 ## Через MCP
 
-Меню «ИИ (MCP)» → «Запустить сервер» → «Как подключить агента…» сохраняет конфиг моста. Python-скрипт `mcp/bridge.py` пересылает JSON-RPC по localhost, не требует GPT-подписки, но нужен MCP-совместимый клиент на той же машине. Основные команды: `set_wing_geometry`, `set_flap_geometry`, `generate_wing`, `get_geometry_report`, `set_optimization_points`, `get_optimization_points`, затем `build_mesh`, `run_solver_point` либо `run_doe_optimization`. Долгие операции асинхронные: `get_status`, `get_doe_status`, `get_log_tail`.
+Меню «ИИ (MCP)» → «Запустить сервер» → «Как подключить агента…» сохраняет конфиг моста. Новая Windows-сборка включает отдельный `AeroOptMCP.exe` (без установленного Python); при запуске из исходников используется `mcp/bridge.py`. Подробная настройка и сравнение экспериментальных данных: [MCP и измерения](mcp-measurements.md). Нужен MCP-совместимый клиент на той же машине, но GPT-подписка для локального MCP не требуется. Основные команды: `set_wing_geometry`, `set_flap_geometry`, `generate_wing`, `get_geometry_report`, `set_optimization_points`, `get_optimization_points`, затем `build_mesh`, `run_solver_point` либо `run_doe_optimization`. Долгие операции асинхронные: `get_status`, `get_doe_status`, `get_log_tail`.
 
 Пример аргумента `set_optimization_points`:
 
