@@ -11,7 +11,10 @@ from geometry.generators import _loft_rings, _centroid, _cap_faces
 
 
 def _solid(rings):
-    points, faces = _loft_rings(rings)
+    # Умеренная детализация: 40 точек на участке профиля сохраняют
+    # замкнутость после STL roundtrip; cap_aspect=8 сокращает число
+    # пролётных колец без изменения формы прямолинейного лофта.
+    points, faces = _loft_rings(rings, cap_aspect=8.0)
     n = len(rings[0]); end = len(points) - n
     for start in (0, end):
         c = len(points)
