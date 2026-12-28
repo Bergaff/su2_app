@@ -34,7 +34,7 @@ class Measurements(unittest.TestCase):
         self.assertEqual(report['points'][0]['status'], 'review')
         self.assertEqual(report['matched_converged'], 0)
         self.assertEqual(report['summary'], {})
-        ambiguous = [dict(bad, converged=True)]*2
+        ambiguous = [dict(bad[0], converged=True)]*2
         self.assertEqual(compare_measurements(obs, ambiguous)['points'][0]['status'],
                          'ambiguous')
 
