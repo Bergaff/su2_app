@@ -24,6 +24,7 @@ from PyQt5.QtWidgets import (
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
 )
+from ui.compact_forms import field_grid
 from ui.i18n import Combo as QComboBox
 
 from postprocessing.report import TEMPLATES
@@ -32,6 +33,13 @@ from postprocessing.report import TEMPLATES
 # ---------------------------------------------------------------------------
 # Аэроупругость
 # ---------------------------------------------------------------------------
+
+class StressKPa(QDoubleSpinBox):
+    def textFromValue(self, value):
+        text = super().textFromValue(value)
+        separator = self.locale().decimalPoint()
+        return text.rstrip("0").rstrip(separator) if separator in text else text
+
 
 def _linked_field(w, key):
     """Отдельная подпись для расчётного значения сохраняет ручную настройку."""
@@ -144,7 +152,7 @@ def build_structural_page(on_calc=None, on_vn=None, on_vn_save=None) -> tuple:
     w["mass_aircraft"].setValue(1200.0); w["mass_aircraft"].setSuffix(" кг")
     w["mass_wing"] = QDoubleSpinBox(); w["mass_wing"].setRange(0.0, 1e5)
     w["mass_wing"].setValue(600.0); w["mass_wing"].setSuffix(" кг")
-    w["mass_from_balance"] = QCheckBox("Масса ЛА и крыла из балансировки")
+    w["mass_from_balance"] = QCheckBox("Массы из балансировки")
     w["mass_from_balance"].setToolTip(
         "Масса ЛА берётся из таблицы. Масса крыла определяется по именам "
         "компонентов с ролью «Крыло». При отсутствии данных проверьте ручные поля.")
@@ -153,7 +161,7 @@ def build_structural_page(on_calc=None, on_vn=None, on_vn_save=None) -> tuple:
     w["n_limit"].setValue(3.8); w["n_limit"].setSingleStep(0.1)
     w["n_limit"].setToolTip("Эксплуатационная перегрузка (для ЛА общего "
                             "назначения обычно 3.8, для пилотажных — 6…9)")
-    w["fill_from_model"] = QCheckBox("Размеры из геометрии модели (RefData)")
+    w["fill_from_model"] = QCheckBox("Размеры из модели")
     w["span"] = QDoubleSpinBox(); w["span"].setRange(0.5, 200.0)
     w["span"].setValue(15.0); w["span"].setSuffix(" м")
     w["chord_root"] = QDoubleSpinBox(); w["chord_root"].setRange(0.05, 30.0)
@@ -162,9 +170,9 @@ def build_structural_page(on_calc=None, on_vn=None, on_vn_save=None) -> tuple:
     w["dist"] = QComboBox()
     w["dist"].addItems(["elliptic", "uniform", "triangular"])
     w["dist"].setToolTip("Закон распределения подъёмной силы по размаху")
-    f.addRow("Масса ЛА:", w["mass_aircraft"])
+    f.addRow(field_grid(2, ("Масса ЛА:", w["mass_aircraft"]),
+                        ("Масса крыла:", w["mass_wing"])))
     f.addRow(w["mass_from_balance"])
-    f.addRow("Масса крыла:", w["mass_wing"])
     f.addRow("Перегрузка n_y:", w["n_limit"])
     f.addRow("Размах:", _linked_field(w, "span"))
     f.addRow("Хорда в корне:", _linked_field(w, "chord_root"))
@@ -180,30 +188,30 @@ def build_structural_page(on_calc=None, on_vn=None, on_vn_save=None) -> tuple:
     w["cap_frac"].setRange(0.001, 0.5)
     w["cap_frac"].setValue(0.02)
     w["cap_frac"].setToolTip("Доля площади полок в площади сечения")
-    w["sigma_allow"] = QDoubleSpinBox(); w["sigma_allow"].setRange(1e6, 2e9)
-    w["sigma_allow"].setValue(2.8e8); w["sigma_allow"].setDecimals(0)
-    w["sigma_allow"].setSuffix(" Па")
+    w["sigma_allow"] = StressKPa()
+    w["sigma_allow"].setDecimals(3)  # Keep the original 1 Pa precision.
+    w["sigma_allow"].setRange(1000, 2_000_000)
+    w["sigma_allow"].setValue(280_000)
+    w["sigma_allow"].setSuffix(" кПа")
     w["sf"] = QDoubleSpinBox(); w["sf"].setRange(1.0, 5.0)
     w["sf"].setValue(1.5); w["sf"].setSingleStep(0.1)
-    f2.addRow("Толщина t/c:", w["t_ratio"])
-    f2.addRow("Доля полок:", w["cap_frac"])
-    f2.addRow("σ допускаемое:", w["sigma_allow"])
-    f2.addRow("Коэф. запаса:", w["sf"])
+    f2.addRow(field_grid(2,
+        ("Толщина t/c:", w["t_ratio"]), ("Доля полок:", w["cap_frac"]),
+        ("σ допускаемое:", w["sigma_allow"]), ("Коэф. запаса:", w["sf"])))
     lay.addWidget(gb2)
 
-    gb3 = QGroupBox("Для V-n диаграммы (0 = взять из поляры/RefData)")
+    gb3 = QGroupBox("Диаграмма V-n")
     f3 = QFormLayout(gb3)
     w["cl_max"] = QDoubleSpinBox(); w["cl_max"].setRange(0.0, 4.0)
-    w["cl_max"].setSpecialValueText("Авто по поляре")
+    w["cl_max"].setSpecialValueText("По поляре")
     w["cl_max"].setValue(0.0); w["cl_max"].setDecimals(2)
     w["cl_max"].setToolTip("Максимальный коэффициент подъёмной силы; "
                            "0 — взять из поляры расчётов")
     w["cl_alpha"] = QDoubleSpinBox(); w["cl_alpha"].setRange(0.0, 10.0)
-    w["cl_alpha"].setSpecialValueText("Авто по поляре")
+    w["cl_alpha"].setSpecialValueText("По поляре")
     w["cl_alpha"].setValue(0.0); w["cl_alpha"].setDecimals(2)
     w["cl_alpha"].setToolTip("Наклон C_Lα, 1/рад; 0 — из поляры расчётов")
-    f3.addRow("CL_max:", w["cl_max"])
-    f3.addRow("C_Lα, 1/рад:", w["cl_alpha"])
+    f3.addRow(field_grid(2, ("CL_max:", w["cl_max"]), ("C_Lα, 1/рад:", w["cl_alpha"])))
     lay.addWidget(gb3)
 
     w["btn_calc"] = QPushButton("Рассчитать прочность")

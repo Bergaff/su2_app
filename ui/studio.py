@@ -191,6 +191,8 @@ def dot(color):
 def compact_number(field):
     """Allow room for the sign, decimal places and suffix, independent of pane width."""
     field.setButtonSymbols(QAbstractSpinBox.NoButtons)
+    if field.property('gridField'):
+        return
     if not hasattr(field, '_width_cap'):
         field._width_cap = field.maximumWidth()
     metrics = field.fontMetrics()
@@ -446,7 +448,6 @@ def theme(w, dark):
     for area in w.findChildren(QAbstractScrollArea):
         area.verticalScrollBar().setStyleSheet(scroll_css)
         area.horizontalScrollBar().setStyleSheet(scroll_css)
-    w.w_naca.setMaximumWidth(w.w_span.maximumWidth())
     update_steps(w)
     w.plotter.set_background('#304258' if dark else '#f7fafc')
     w.plotter.render()

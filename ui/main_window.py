@@ -83,6 +83,7 @@ from optimization.rules import (
 from physics.atmosphere import isa_atmosphere, sutherland_viscosity
 from physics.airfoils import generate_naca4_section
 from geometry.stl_healer import heal_stl_mesh, HealReportDialog
+from ui.compact_forms import field_grid, xyz_row
 from geometry.generators import (
     create_primitive, generate_wing_mesh, generate_flaps_mesh,
     generate_slats_mesh, cad_to_stl, cad_detect_units, CAD_EXTENSIONS,
@@ -1329,9 +1330,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         lay4.addRow("Диаметр:", self.f_diameter)
         lay4.addRow("Доля носа:", self.f_nose_ratio)
         lay4.addRow("Доля хвоста:", self.f_tail_ratio)
-        lay4.addRow("X:", self.f_pos_x)
-        lay4.addRow("Y:", self.f_pos_y)
-        lay4.addRow("Z:", self.f_pos_z)
+        lay4.addRow(xyz_row(self.f_pos_x, self.f_pos_y, self.f_pos_z))
         self.btn_gen_fuselage = QPushButton("Сгенерировать фюзеляж")
         self.btn_gen_fuselage.clicked.connect(self.generate_fuselage)
         self.btn_export_fuselage = QPushButton("Экспорт фюзеляжа")
@@ -1373,19 +1372,16 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.w_sweep_outer = QDoubleSpinBox(); self.w_sweep_outer.setRange(-45, 60); self.w_sweep_outer.setValue(8.0); self.w_sweep_outer.setEnabled(False)
         self.w_sweep_outer.setToolTip("Стреловидность внешней секции (после излома), град.")
         self.chk_kink.stateChanged.connect(self._toggle_kink_controls)
-        lay5.addRow("Размах:", self.w_span)
-        lay5.addRow("Корневая хорда:", self.w_chord_root)
-        lay5.addRow("Концевая хорда:", self.w_chord_tip)
-        lay5.addRow("Стреловидность (внутр):", self.w_sweep)
-        lay5.addRow("Крутка:", self.w_twist)
-        lay5.addRow("Профиль NACA:", self.w_naca)
-        lay5.addRow("X:", self.w_pos_x)
-        lay5.addRow("Y:", self.w_pos_y)
-        lay5.addRow("Z:", self.w_pos_z)
+        lay5.addRow(field_grid(3,
+            ("Размах:", self.w_span), ("Хорда корня:", self.w_chord_root),
+            ("Хорда конца:", self.w_chord_tip),
+            ("Стрел. внутр.:", self.w_sweep), ("Крутка:", self.w_twist),
+            ("NACA:", self.w_naca)))
+        lay5.addRow(xyz_row(self.w_pos_x, self.w_pos_y, self.w_pos_z))
         lay5.addRow(self.chk_kink)
-        lay5.addRow("Излом (доля):", self.w_kink_pos)
-        lay5.addRow("Хорда в изломе:", self.w_chord_kink)
-        lay5.addRow("Стреловидность (внеш):", self.w_sweep_outer)
+        lay5.addRow(field_grid(3,
+            ("Излом (доля):", self.w_kink_pos), ("Хорда излома:", self.w_chord_kink),
+            ("Стрел. внеш.:", self.w_sweep_outer)))
         wbox_group = QGroupBox("Область генерации (Wing Box)")
         wb_lay = QFormLayout(wbox_group)
         self.wbox_cx = QDoubleSpinBox(); self.wbox_cx.setRange(-100, 100); self.wbox_cx.setValue(2.5)
@@ -1400,12 +1396,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         btn_box_from_fuselage.clicked.connect(self.fill_wing_box_from_fuselage)
         btn_box_preview = self.box_preview = QPushButton("Показать область")
         btn_box_preview.clicked.connect(self.preview_wing_box)
-        wb_lay.addRow("Центр X:", self.wbox_cx)
-        wb_lay.addRow("Центр Y:", self.wbox_cy)
-        wb_lay.addRow("Центр Z:", self.wbox_cz)
-        wb_lay.addRow("Размер X:", self.wbox_lx)
-        wb_lay.addRow("Размер Y:", self.wbox_ly)
-        wb_lay.addRow("Размер Z:", self.wbox_lz)
+        wb_lay.addRow(field_grid(3,
+            ("Центр X:", self.wbox_cx), ("Центр Y:", self.wbox_cy),
+            ("Центр Z:", self.wbox_cz), ("Размер X:", self.wbox_lx),
+            ("Размер Y:", self.wbox_ly), ("Размер Z:", self.wbox_lz)))
         wb_lay.addRow(self.chk_wing_auto_from_box)
         wb_lay.addRow(btn_box_from_fuselage)
         wb_lay.addRow(btn_box_preview)
@@ -3600,7 +3594,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 "n_limit": self.st_w["n_limit"].value(),
                 "t_ratio": self.st_w["t_ratio"].value(),
                 "cap_frac": self.st_w["cap_frac"].value(),
-                "sigma_allow": self.st_w["sigma_allow"].value(),
+                "sigma_allow": self.st_w["sigma_allow"].value() * 1000,
                 "sf": self.st_w["sf"].value(),
                 "cl_max": self.st_w["cl_max"].value(),
                 "cl_alpha": self.st_w["cl_alpha"].value(),
@@ -3851,7 +3845,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.st_w["t_ratio"].setValue(float(sp.get("t_ratio", 0.12)))
                 self.st_w["cap_frac"].setValue(float(sp.get("cap_frac", 0.02)))
                 self.st_w["sigma_allow"].setValue(
-                    float(sp.get("sigma_allow", 2.8e8)))
+                    float(sp.get("sigma_allow", 2.8e8)) / 1000)
                 self.st_w["sf"].setValue(float(sp.get("sf", 1.5)))
                 self.st_w["cl_max"].setValue(float(sp.get("cl_max", 0.0)))
                 self.st_w["cl_alpha"].setValue(
@@ -5177,9 +5171,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         pos_x = QDoubleSpinBox(); pos_x.setRange(-50, 50); pos_x.setValue(0); pos_x.setSuffix(" м")
         pos_y = QDoubleSpinBox(); pos_y.setRange(-50, 50); pos_y.setValue(0); pos_y.setSuffix(" м")
         pos_z = QDoubleSpinBox(); pos_z.setRange(-50, 50); pos_z.setValue(0); pos_z.setSuffix(" м")
-        form.addRow("X:", pos_x)
-        form.addRow("Y:", pos_y)
-        form.addRow("Z:", pos_z)
+        form.addRow(xyz_row(pos_x, pos_y, pos_z))
         role_combo = QComboBox()
         for k, v in ROLES.items():
             role_combo.addItem(v, k)
@@ -8878,7 +8870,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 mass_aircraft=total, mass_wing=wing,
                 n_limit=w["n_limit"].value(), dist=w["dist"].currentText(),
                 t_ratio=w["t_ratio"].value(), cap_area=cap_area,
-                sigma_allow=w["sigma_allow"].value(),
+                sigma_allow=w["sigma_allow"].value() * 1000,
                 safety_factor=w["sf"].value())
             res["source"] = source
             if incomplete and res["ok"]:

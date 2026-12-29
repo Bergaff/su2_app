@@ -80,3 +80,36 @@ def compact_forms(pages):
                 items = form.takeRow(index)
                 rows.append((items.labelItem.widget(), items.fieldItem.widget()))
             form.insertRow(group[0], NumberRows(rows[::-1], pages))
+
+
+def field_grid(columns, *entries):
+    """Keep related fields in fixed columns, with room for translated captions."""
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(8)
+    grid.setVerticalSpacing(3)
+    for i, (caption, field) in enumerate(entries):
+        field.setProperty("gridField", True)
+        field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        row, col = divmod(i, columns)
+        label = QLabel(caption)
+        label.setWordWrap(True)
+        label.setBuddy(field)
+        label.setMinimumHeight(label.fontMetrics().height())
+        label.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
+        label.setToolTip(field.toolTip())
+        grid.setColumnStretch(col, 1)
+        grid.addWidget(label, 2*row, col)
+        grid.addWidget(field, 2*row+1, col)
+    return grid
+
+
+def xyz_row(x, y, z):
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(4)
+    for i, (axis, field) in enumerate(zip("XYZ", (x, y, z))):
+        label = QLabel(axis + ":")
+        label.setBuddy(field)
+        grid.addWidget(label, 0, 2*i)
+        grid.addWidget(field, 0, 2*i+1)
+        grid.setColumnStretch(2*i+1, 1)
+    return grid

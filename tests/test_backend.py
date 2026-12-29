@@ -233,7 +233,7 @@ if _MW is not None:
         _st.generate_fuselage = lambda: None
         _st.fill_wing_box_from_fuselage = lambda: None
         _st.preview_wing_box = lambda: None
-        _st.auto_suggest_wing_params = lambda: None
+        _st.auto_suggest_wing_params = lambda: True
         _st.generate_vertical_stabilizer = lambda: None
 
         def _hs(_st=_st, _order=_order):
@@ -1143,7 +1143,7 @@ def _mk_window(**attrs):
               "mass_aircraft": _FakeSpin(1200.0), "mass_wing": _FakeSpin(600.0),
               "n_limit": _FakeSpin(3.8), "dist": _FakeSpin(text="elliptic"),
               "t_ratio": _FakeSpin(0.12), "cap_frac": _FakeSpin(0.02),
-              "sigma_allow": _FakeSpin(2.8e8), "sf": _FakeSpin(1.5),
+              "sigma_allow": _FakeSpin(280000), "sf": _FakeSpin(1.5),
               "out": _FakeBox()}
     w.sp_w = {"weight": _FakeSpin(1200.0), "rho": _FakeSpin(1.225),
               "s_ref": _FakeSpin(12.0), "mach": _FakeSpin(0.15),
@@ -1174,6 +1174,9 @@ check("plot_vg_diagram отрабатывает без ошибок", True)
 
 _w2 = _mk_window()
 _w2.run_structural_check()
+_strength = _w2._last_structural
+check("280000 кПа передаются в расчёт как 280 МПа",
+      abs((_strength["MS_sigma"] + 1) * _strength["sigma"] * 1.5 - 280e6) < 1)
 check("run_structural_check выводит отчёт",
       "ПРОЧНОСТЬ" in _w2.st_w["out"].text().upper()
       or "σ" in _w2.st_w["out"].text(), _w2.st_w["out"].text()[:80])

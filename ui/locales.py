@@ -1,5 +1,14 @@
 """English display strings keyed by Russian source text."""
 EN = {
+  "Хорда корня:": "Root chord:",
+  "Хорда конца:": "Tip chord:",
+  "Стрел. внутр.:": "Inner sweep:",
+  "Стрел. внеш.:": "Outer sweep:",
+  "Хорда излома:": "Kink chord:",
+  "Массы из балансировки": "Masses from Balance",
+  "Размеры из модели": "Model dimensions",
+  "По поляре": "From polar",
+  "Диаграмма V-n": "V-n diagram",
   "Материал…": "Material…",
   "Материал и масса": "Material and mass",
   "Масса деталей": "Parts mass",
