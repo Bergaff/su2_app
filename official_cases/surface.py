@@ -7,8 +7,8 @@ official_cases/surface.py — извлечение поверхности тел
 Здесь мы вытаскиваем эти границы как плоский треугольный меш — то есть
 геометрию, которую AeroOpt умеет загружать в список компонентов.
 
-Модуль stdlib-only (без numpy/Qt), поэтому его можно тестировать и в CI без
-тяжёлых зависимостей. Конвертация в pyvista/numpy делается в UI-слое.
+Разбор SU2 работает на стандартной библиотеке. Для плотных 2D-контуров
+при наличии NumPy и SciPy дополнительно готовим поверхность под объёмную сетку.
 
 Формат SU2 (фрагменты), которые здесь разбираются:
     NDIME= 3
@@ -455,6 +455,54 @@ def _triangulate_polygon(pts: Sequence) -> list:
     return tris
 
 
+def _profile_stations(clean, span):
+    """Bound the contour error and avoid triangles spanning an entire wing."""
+    if len(clean) < 64:
+        return clean, 1, None
+    try:
+        import numpy as np
+        from scipy.spatial import Delaunay, QhullError
+    except ImportError:
+        return clean, 1, None
+
+    xy = np.asarray(clean, dtype=float)
+    chord = float(np.ptp(xy[:, 0]))
+    if chord <= 0:
+        return clean, 1, None
+    # Split the closed contour at each extremum. Preserve the original
+    # leading/trailing edge and thickness, including the wraparound arc.
+    keep = sorted(set(xy.argmin(axis=0)) | set(xy.argmax(axis=0)))
+    pending = list(zip(keep, keep[1:] + [keep[0] + len(xy)]))
+    while pending:
+        a, b = pending.pop()
+        if b <= a + 1:
+            continue
+        start = xy[a % len(xy)]
+        edge = xy[b % len(xy)] - start
+        delta = xy[np.arange(a+1, b) % len(xy)] - start
+        t = np.clip(delta @ edge / (edge @ edge), 0, 1)
+        err = np.linalg.norm(delta - t[:, None]*edge, axis=1)
+        if err.max() > chord * .00015:
+            mid = a + 1 + int(err.argmax())
+        elif np.linalg.norm(edge) > chord * .04:
+            mid = a + 1 + int(np.abs(t - .5).argmin())
+        else:
+            continue
+        keep.append(mid % len(xy))
+        pending.extend(((a, mid), (mid, b)))
+    clean = [clean[i] for i in sorted(keep)]
+    strips = max(2, min(128, round(span * 32 / chord), 7900 // len(clean)))
+    try:
+        triangles = Delaunay(clean).simplices
+    except QhullError:
+        return clean, strips, None
+    # Only use unconstrained Delaunay when every contour edge is on the hull.
+    n = len(clean)
+    if len(triangles) == n-2 and len(np.unique(triangles)) == n:
+        return clean, strips, triangles.tolist()
+    return clean, strips, None
+
+
 def extrude_loop_to_solid(loop: Sequence, span: float) -> tuple:
     """Вытянуть 2D-контур (x, y) в замкнутое 3D-тело по оси Y.
 
@@ -484,26 +532,21 @@ def extrude_loop_to_solid(loop: Sequence, span: float) -> tuple:
         clean.append(p)
     if len(clean) < 3:
         return [], []
-    verts = []
-    bot_of = []
-    top_of = []
-    for (x, y) in clean:
-        bot_of.append(len(verts)); verts.append((x, -h, y))
-        top_of.append(len(verts)); verts.append((x, +h, y))
+    clean, strips, cap = _profile_stations(clean, span)
+    verts = [(x, -h + span*j/strips, z)
+             for j in range(strips+1) for x, z in clean]
     faces = []
     n = len(clean)
-    # Кожа: для ребра (i -> i+1) CCW наружная нормаль (dz, 0, -dx).
-    for i in range(n):
-        i2 = (i + 1) % n
-        b1, t1 = bot_of[i], top_of[i]
-        b2, t2 = bot_of[i2], top_of[i2]
-        faces.append((b1, t1, t2))
-        faces.append((b1, t2, b2))
-    # Крышки: низ наружу -Y, верх наружу +Y.
-    cap = _triangulate_polygon(clean)
-    for (a, b, c) in cap:
-        faces.append((bot_of[a], bot_of[c], bot_of[b]))   # низ: -Y
-        faces.append((top_of[a], top_of[b], top_of[c]))   # верх: +Y
+    for j in range(strips):
+        for i in range(n):
+            a, b = j*n+i, j*n+(i+1)%n
+            faces.extend(((a, a+n, b+n), (a, b+n, b)))
+    # CCW in XZ points towards -Y. Reverse only the positive tip.
+    if cap is None:
+        cap = _triangulate_polygon(clean)
+    top = strips*n
+    for a, b, c in cap:
+        faces.extend(((a, b, c), (top+a, top+c, top+b)))
     return verts, faces
 
 
@@ -617,11 +660,11 @@ def fix_body_surface(mesh_path: str, markers: Optional[Sequence[str]] = None,
             v3, f3 = extrude_loop_to_solid(loop, span)
             if v3 and is_manifold_closed(f3):
                 return {"points": v3, "triangles": f3,
-                        "note": ("2D-профиль (%d точек контура) вытянут в "
+                        "note": ("2D-профиль (%d исходных точек, %d сечений) вытянут в "
                                  "тело: размах %.4g = %.1f хорд. Это "
                                  "конечное крыло, а не 2D-постановка: у "
                                  "торцов часть подъёмной силы теряется."
-                                 % (len(loop), span, span_factor))}
+                                 % (len(loop), len({v[1] for v in v3}), span, span_factor))}
     # Попытка 3: открытая полу-модель.
     if tris and pts:
         try:

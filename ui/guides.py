@@ -68,7 +68,7 @@ def basic_routes(w):
                  'Prepare assembly files in the same units and verify the nose points toward −X.'),
             step('components', w.btn_add_import, 'Импортируйте геометрию и назначьте роли деталям. Выберите деталь для перемещения или поворота.',
                  'Import the geometry and assign roles. Select a component to move or rotate it.'),
-            step('rules', w.combo_model_units, 'Сверьте размах с чертежом. При необходимости примените единицы ко всей модели один раз.',
+            step('components', w.combo_model_units, 'Сверьте размах с чертежом. При необходимости примените единицы ко всей модели один раз.',
                  'Check span against the drawing. Apply the correct model units once if needed.'), mesh]),
         ('geometry', text('Самолёт и механизация','Aircraft and high-lift devices'), [
             step('fuselage', w.btn_gen_fuselage, 'Задайте длину и диаметр. Создайте фюзеляж для автоподбора крыла.',

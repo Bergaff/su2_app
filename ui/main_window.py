@@ -1036,29 +1036,6 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         rules_group = QGroupBox("Правила проектирования (Design Rules)")
         rules_lay = QVBoxLayout(rules_group)
 
-        # === Единицы модели: задать или изменить в любой момент =========
-        units_group = QGroupBox("Единицы модели")
-        units_lay = QVBoxLayout(units_group)
-        units_lay.addWidget(hint("Выберите исходные единицы файла. Применение переводит координаты в метры. Повторный выбор тех же единиц масштаб не меняет."))
-        units_row = QVBoxLayout()
-        self.combo_model_units = QComboBox()
-        for _lbl, _f in _CAD_SCALE_CHOICES:
-            self.combo_model_units.addItem(_lbl, _f)
-        # По умолчанию метры - координаты читаются как есть.
-        self.combo_model_units.setCurrentIndex(
-            max(0, [f for _l, f in _CAD_SCALE_CHOICES].index(1.0)))
-        self.btn_apply_units = QPushButton("Применить ко всей геометрии")
-        self.btn_apply_units.setToolTip(
-            "Пересчитать координаты всех загруженных тел под выбранные\n"
-            "единицы. Сетка после этого считается устаревшей.")
-        self.btn_apply_units.clicked.connect(self.apply_model_units)
-        units_row.addWidget(self.combo_model_units, 1)
-        units_row.addWidget(self.btn_apply_units)
-        units_lay.addLayout(units_row)
-        self.lbl_model_units = hint("Геометрия не загружена.")
-        self.lbl_model_units.setStyleSheet("color: #4A4A4A; font-size: 10px;")
-        units_lay.addWidget(self.lbl_model_units)
-        rules_lay.addWidget(units_group)
         # =================================================================
 
         preset_group = QGroupBox("Готовые наборы (пресеты)")
@@ -1304,6 +1281,30 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         cad_lay.addWidget(self.chk_cad_split)
         cad_lay.addWidget(self.lbl_cad_info)
         lay3.addWidget(cad_group)
+        # === Единицы модели: задать или изменить в любой момент =========
+        units_group = QGroupBox("Единицы модели")
+        units_lay = QVBoxLayout(units_group)
+        units_lay.addWidget(hint("Выберите исходные единицы файла. Применение переводит координаты в метры. Повторный выбор тех же единиц масштаб не меняет."))
+        units_row = QVBoxLayout()
+        self.combo_model_units = QComboBox()
+        for _lbl, _f in _CAD_SCALE_CHOICES:
+            self.combo_model_units.addItem(_lbl, _f)
+        # По умолчанию метры - координаты читаются как есть.
+        self.combo_model_units.setCurrentIndex(
+            max(0, [f for _l, f in _CAD_SCALE_CHOICES].index(1.0)))
+        self.btn_apply_units = QPushButton("Применить ко всей геометрии")
+        self.btn_apply_units.setToolTip(
+            "Пересчитать координаты всех загруженных тел под выбранные\n"
+            "единицы. Сетка после этого считается устаревшей.")
+        self.btn_apply_units.clicked.connect(self.apply_model_units)
+        units_row.addWidget(self.combo_model_units, 1)
+        units_row.addWidget(self.btn_apply_units)
+        units_lay.addLayout(units_row)
+        self.lbl_model_units = hint("Геометрия не загружена.")
+        self.lbl_model_units.setStyleSheet("color: #4A4A4A; font-size: 10px;")
+        units_lay.addWidget(self.lbl_model_units)
+        lay3.addWidget(units_group)
+
         self.settings_stack.addWidget(self.page_components)
 
         # Page 4: Fuselage
@@ -1410,8 +1411,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         wb_lay.addRow(btn_box_preview)
         lay5.addRow(wbox_group)
         self.btn_gen_wing = QPushButton("Сгенерировать крыло")
-        self.btn_gen_wing.clicked.connect(lambda: self.generate_wing_mesh_parametric(
-            self.w_span.value(), self.w_chord_root.value(), self.w_chord_tip.value()))
+        self.btn_gen_wing.clicked.connect(self._generate_current_wing)
         self.btn_auto_wing = QPushButton("Автоподбор крыла по фюзеляжу")
         self.btn_auto_wing.setToolTip("Сначала создайте фюзеляж или назначьте эту роль импортированной детали.")
         self.btn_auto_wing.clicked.connect(self.auto_suggest_wing_params)
@@ -1461,7 +1461,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.flap_kind.setEnabled(False)
         self.flap_kind.currentIndexChanged.connect(lambda: self.flap_slide.setEnabled(
             self.flap_enabled.isChecked() and self.flap_kind.currentData() == "slotted"))
-        self.flap_gap = QDoubleSpinBox(); self.flap_gap.setRange(0.001, 0.1); self.flap_gap.setDecimals(4); self.flap_gap.setSingleStep(0.001); self.flap_gap.setValue(0.005); self.flap_gap.setSuffix(" м")
+        self.flap_gap = QDoubleSpinBox(); self.flap_gap.setRange(0.001, 0.1); self.flap_gap.setDecimals(4); self.flap_gap.setSingleStep(0.001); self.flap_gap.setValue(0.010); self.flap_gap.setSuffix(" м")
         self.flap_radius = QDoubleSpinBox(); self.flap_radius.setRange(0, 0.02); self.flap_radius.setDecimals(4); self.flap_radius.setSingleStep(0.0005); self.flap_radius.setValue(0.0005); self.flap_radius.setSuffix(" м")
         self.w_te_min = QDoubleSpinBox(); self.w_te_min.setRange(0, 0.05); self.w_te_min.setDecimals(4); self.w_te_min.setSingleStep(0.001); self.w_te_min.setValue(0.002); self.w_te_min.setSuffix(" м")
         flap_lay.addRow("Тип закрылка:", self.flap_kind)
@@ -5306,6 +5306,13 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             self.log_text.append(f"Ошибка генерации фюзеляжа: {e}")
         QApplication.restoreOverrideCursor()
 
+    def _generate_current_wing(self):
+        if self.generate_wing_mesh_parametric(
+                self.w_span.value(), self.w_chord_root.value(), self.w_chord_tip.value()):
+            workspace.fit_model(self)
+            return True
+        return False
+
     def generate_wing_mesh_parametric(self, span, chord_root, chord_tip,
                                       silent=False, flap_deflection=0.0):
         try:
@@ -5332,6 +5339,10 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                     hinge_depth=self.flap_hinge_depth.value(),
                     kink=kink_pos_ratio, kink_chord=chord_kink,
                     sweep_outer=sweep_outer_deg)
+                from geometry.solid_union import union_to_polydata
+                flaps_mesh = union_to_polydata(flap_parts, log=lambda *_: None)
+                if flaps_mesh is None or flaps_mesh.n_open_edges:
+                    raise ValueError("Не удалось собрать замкнутые закрылки")
                 sweep_offset = span/2 * math.tan(math.radians(self.w_sweep.value()))
             else:
                 wing_mesh, sweep_offset = generate_wing_mesh(
@@ -5361,23 +5372,18 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
             })
             self.next_body_id += 1
             if self.flap_enabled.isChecked():
-                from geometry.solid_union import union_to_polydata
-                flaps_mesh = union_to_polydata(flap_parts, log=lambda *_: None)
-                if flaps_mesh is None or flaps_mesh.n_open_edges:
-                    raise ValueError("Не удалось собрать замкнутые закрылки")
-                if flaps_mesh is not None:
-                    flaps_path = os.path.join(WORK_DIR_BASE, "generated_flaps.stl")
-                    flaps_mesh.save(flaps_path)
-                    flap_color = ROLE_COLORS["flap"]
-                    flap_actor = self.plotter.add_mesh(
-                        flaps_mesh, color=flap_color, opacity=0.9, show_edges=self.model_edges)
-                    self.bodies.append({
-                        "id": self.next_body_id, "name": "generated_flaps.stl",
-                        "path": flaps_path, "role": "flap", "visible": True,
-                        "wing_generated": True, "material": old_materials.get("flap"),
-                        "color": flap_color, "mesh": flaps_mesh, "actor": flap_actor,
-                    })
-                    self.next_body_id += 1
+                flaps_path = os.path.join(WORK_DIR_BASE, "generated_flaps.stl")
+                flaps_mesh.save(flaps_path)
+                flap_color = ROLE_COLORS["flap"]
+                flap_actor = self.plotter.add_mesh(
+                    flaps_mesh, color=flap_color, opacity=0.9, show_edges=self.model_edges)
+                self.bodies.append({
+                    "id": self.next_body_id, "name": "generated_flaps.stl",
+                    "path": flaps_path, "role": "flap", "visible": True,
+                    "wing_generated": True, "material": old_materials.get("flap"),
+                    "color": flap_color, "mesh": flaps_mesh, "actor": flap_actor,
+                })
+                self.next_body_id += 1
             if self.slat_enabled.isChecked():
                 slats_mesh = generate_slats_mesh(
                     span=span, chord_root=chord_root, chord_tip=chord_tip,
@@ -5423,10 +5429,17 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 if self.flap_enabled.isChecked():
                     self.log_text.append("Сгенерированы механизированные закрылки.")
                 self.invalidate_mesh("сгенерировано новое крыло")
+                self.wing_feedback.setText(tr("Крыло создано. Размах") + f" {span:.2f} {tr('м')}")
+            return True
         except Exception as e:
             self.log_text.append(f"Ошибка генерации крыла: {e}")
             if silent:
                 raise
+            self.wing_feedback.setText(str(e))
+            self.statusBar().showMessage(str(e), 12000)
+            QTimer.singleShot(0, lambda: self._settings_scroll.ensureWidgetVisible(
+                self.wing_feedback) if self.wing_feedback.isVisible() else None)
+            return False
 
     def generate_horizontal_stabilizer(self):
         try:
@@ -5630,7 +5643,8 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
                 self.generate_fuselage()
             self.fill_wing_box_from_fuselage()
             self.preview_wing_box()
-            self.auto_suggest_wing_params()
+            if not self.auto_suggest_wing_params():
+                return
             # ГО подстраивается по фюзеляжу всегда, а не только когда
             # включён чекбокс «Автоподбор по фюзеляжу». Без этого
             # hs_pos_x остаётся заводским (6.5 м), а фюзеляж длиной 8 м
@@ -5672,18 +5686,7 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
         self.w_pos_z.setValue((bounds[4] + bounds[5]) / 2.0)
         self.log_text.append(f"Автоподбор крыла: размах {span:.2f} м, "
                              f"корень {chord_root:.2f} м")
-        try:
-            self.generate_wing_mesh_parametric(span, chord_root, chord_tip)
-            wing = next((b for b in self.bodies if b["role"]=="wing"),None)
-            if wing:
-                width = wing["mesh"].bounds[3]-wing["mesh"].bounds[2]
-                self.wing_feedback.setText(tr("Крыло создано. Размах") + f" {width:.2f} {tr('м')}")
-                workspace.fit_model(self)
-            else:
-                self.wing_feedback.setText(tr("Крыло не создано. Проверьте журнал."))
-        except Exception as e:
-            self.wing_feedback.setText(tr("Крыло не создано. Проверьте журнал."))
-            self.log_text.append(f"  Внимание: Ошибка генерации: {e}")
+        return self._generate_current_wing()
 
     def heal_selected_stl(self):
         idx = self.bodies_table.currentRow()
@@ -8633,6 +8636,12 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
 
 
     def closeEvent(self, event):
+        chat = getattr(self, "_api_chat", None)
+        if chat is not None and chat.busy():
+            event.ignore()
+            self.open_api_chat()
+            chat.status.setText("Дождитесь завершения запроса")
+            return
         if not self.project_saved:
             reply = QMessageBox.question(
                 self, "Несохраненные изменения",
@@ -9592,7 +9601,14 @@ class MainWindow(ModelTools, QMainWindow, ResultsMixin):
     def open_api_chat(self):
         """Прямой чат API пользуется тем же реестром инструментов, что MCP."""
         from ui.api_chat import ApiChatDialog
-        ApiChatDialog(self).exec_()
+        chat = getattr(self, "_api_chat", None)
+        if chat is None:
+            chat = self._api_chat = ApiChatDialog(self)
+            chat.setAttribute(Qt.WA_DeleteOnClose)
+            chat.finished.connect(lambda _: setattr(self, "_api_chat", None))
+        chat.showNormal()
+        chat.raise_()
+        chat.activateWindow()
 
     def mcp_connect_agent(self):
         """Одна точка входа для всех MCP-клиентов; сервер не дублируем."""

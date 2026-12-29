@@ -289,8 +289,11 @@ class ApiChatDialog(QDialog):
         self.transcript.clear()
         self.status.setText("История удалена из памяти")
 
+    def busy(self):
+        return self._in_turn or (self._worker is not None and self._worker.isRunning())
+
     def reject(self):
-        if self._in_turn or (self._worker is not None and self._worker.isRunning()):
+        if self.busy():
             self.status.setText("Дождитесь завершения запроса")
             return
         self.key_input.clear()
@@ -298,7 +301,7 @@ class ApiChatDialog(QDialog):
         super().reject()
 
     def closeEvent(self, event):
-        if self._in_turn or (self._worker is not None and self._worker.isRunning()):
+        if self.busy():
             event.ignore()
             self.status.setText("Дождитесь завершения запроса")
             return

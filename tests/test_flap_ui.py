@@ -86,11 +86,25 @@ class FlapUI(unittest.TestCase):
             self.assertEqual(labels.count('Подключить ИИ-агента…'), 1)
             self.assertIn('Чат через API…', labels)
             self.assertFalse(any('Запустить сервер' in label for label in labels))
-            with patch('ui.api_chat.ApiChatDialog') as chat:
-                next(a for a in mcp_menu.actions()
-                     if a.text() == 'Чат через API…').trigger()
-                chat.assert_called_once_with(w)
-                chat.return_value.exec_.assert_called_once()
+            next(a for a in mcp_menu.actions()
+                 if a.text() == 'Чат через API…').trigger()
+            chat = w._api_chat
+            self.assertTrue(chat.isVisible())
+            self.assertFalse(chat.isModal())
+            w.open_api_chat()
+            self.assertIs(w._api_chat, chat)
+            self.assertTrue(w.page_components.isAncestorOf(w.combo_model_units))
+            w.flap_enabled.setChecked(True)
+            w.btn_gen_wing.click()
+            self.assertEqual([b['role'] for b in w.bodies], ['wing', 'flap'])
+            original = list(w.bodies)
+            w.flap_gap.setValue(.005)
+            w.btn_gen_wing.click()
+            self.assertIn('пересекает', w.wing_feedback.text())
+            self.assertIs(w.bodies[0], original[0])
+            chat.close()
+            self.assertIsNone(w._api_chat)
+            w.project_saved = True
             with patch.object(w, 'mcp_start_server') as start, \
                  patch.object(w, 'mcp_show_agent_config') as configure:
                 next(a for a in mcp_menu.actions()

@@ -139,6 +139,10 @@ def translate_window(w):
     w._refresh_model_units_label()
     if w.combo_preset.count():
         w.refresh_rules_hint(w.combo_preset.currentText())
+    from ui.compact_forms import NumberRows
+    for group in w.settings_stack.findChildren(NumberRows):
+        if group.isVisible():
+            group.arrange(group.width())
     w.settings_stack.sync()
     if w.tree.currentItem():
         w.lbl_settings_header.setText(w.tree.currentItem().text(0))

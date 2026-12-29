@@ -72,6 +72,18 @@ F = np.asarray(faces)
 vol6 = sum(float(np.dot(P[a], np.cross(P[b], P[c]))) for a, b, c in F)
 check("ориентация наружу (объём > 0)", vol6 > 0, str(vol6))
 
+# Clustered, closed airfoil. Check the two caps as well as the skin.
+for count in (200, 512):
+    t = np.linspace(0, 2*np.pi, count, endpoint=False)
+    loop = list(zip(.5-.5*np.cos(t), .06*np.sin(t)))
+    v, f = oc.extrude_loop_to_solid(loop, 2.)
+    check("несколько сечений по размаху", len(set(p[1] for p in v)) > 2)
+    check("замкнуто, без лишнего упрощения в GUI",
+          oc.is_manifold_closed(f) and len(f) <= 16000)
+    directed = {(a,b) for face in f for a,b in zip(face, face[1:]+face[:1])}
+    check("торцы и обшивка согласованы", all((b,a) in directed for a,b in directed))
+    check("хорда и толщина", np.allclose(np.ptp(v, axis=0), [1.,2.,.12]))
+
 # --- зеркало для полу-модели --------------------------------------------------
 print("== mirror_close_solid ==")
 # полу-бокс: открытая оболочка с краем в плоскости y=0

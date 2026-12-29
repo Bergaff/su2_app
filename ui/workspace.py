@@ -477,6 +477,8 @@ def install(w):
     from ui import guide_buttons
     guide_buttons.install(w)
     studio.install(w,view)
+    from ui.compact_forms import compact_forms
+    compact_forms(w.settings_stack)
     translate_window(w)
 
 

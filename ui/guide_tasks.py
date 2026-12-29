@@ -40,7 +40,7 @@ def tasks(w):
               'Select parts and assign a material or density. Check masses in kg and use From model in Balance.'),
              (w.btn_add_import, 'Сверьте число деталей с исходной сборкой и размах с чертежом. Перед сравнением сил проверьте Sref и Lref в журнале.',
               'Check the part count and span against the assembly. Verify Sref and Lref in the log before comparing forces.')),
-        task('cad', 'rules', 'Единицы и масштаб', 'Units and scale',
+        task('cad', 'components', 'Единицы и масштаб', 'Units and scale',
              (w.combo_model_units, 'После импорта сравните известный размер с габаритами. Если 9 м читаются как 9000 м, выберите миллиметры.',
               'Compare a known dimension after import. If 9 m appears as 9000 m, choose millimetres.'),
              (w.btn_apply_units, 'Примените единицы ко всей модели. Проверьте размах 9 м и площадь в м². Для сборки с разными единицами сначала выровняйте их в CAD.',
